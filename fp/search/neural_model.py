@@ -1,5 +1,6 @@
 """The only model interface: conditional joint priors and side-one values."""
 
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 import numpy as np
 import torch
@@ -44,11 +45,20 @@ def _slot_probs(net, st, slot, logits, mega, rows, actions, flags):
     p = prob[r, a]
     # Mega is a conditional Bernoulli, not a separate unnormalized move.
     if flags.any():
-        optional = _tensor(legal.all(2)[rows, actions], dev)
-        chosen = replace(st, move_h=st.move_h[r])
-        mg = net.gimmick_logit(chosen, slot, a, mega[r]).float().sigmoid()
-        factor = torch.where(_tensor(flags, dev).bool(), mg, 1 - mg)
-        p = torch.where(optional, p * factor, p)
+        # Compute one sigmoid per optional Mega, shared by both variants.
+        # Forced commands and switches need no extra policy input tensors.
+        optional = legal.all(2)
+        rr, aa = np.nonzero(optional)
+        if len(rr):
+            index = np.zeros(optional.shape, dtype=np.int64)
+            index[rr, aa] = np.arange(1, len(rr) + 1)
+            ri, ai = (_tensor(x, dev) for x in (rr, aa))
+            chosen = replace(st, move_h=st.move_h.index_select(0, ri))
+            mg = net.gimmick_logit(chosen, slot, ai, mega[ri]).float().sigmoid()
+            factors = torch.cat((mg.new_ones(1), mg, 1 - mg))
+            idx = index[rows, actions]
+            idx += ((idx > 0) & (flags == 0)) * len(rr)
+            p = p * factors[_tensor(idx, dev)]
     return p
 
 
@@ -132,6 +142,18 @@ class SearchEncoder(torch.nn.Module):
         return (x + ff).float()
 
 
+@torch.no_grad()
+def cache_move_vectors(net):
+    """Freeze the checkpoint's move embeddings and dex projections together."""
+    table = net.move_vec(torch.arange(ve.MOVE_VOCAB, device=net.move.weight.device))
+
+    def lookup(ids):
+        return torch.nn.functional.embedding(ids.clamp(0, ve.MOVE_VOCAB - 1), table)
+
+    # Both roster and history encoding call this method on the local model.
+    net.move_vec = lookup
+
+
 class Evaluator:
     def __init__(self, checkpoint, precision="fp32", threads=4, device="cpu"):
         self.device = resolve_device(device, precision)
@@ -148,6 +170,7 @@ class Evaluator:
         net = bare(self.policy)
         if net.needs_calc or not hasattr(net, "condition"):
             raise ValueError("requires a conditional policy without computed inputs")
+        cache_move_vectors(net)
         net.encoder = SearchEncoder(net.encoder, precision).eval()
         self.bring = torch.arange(4, device=self.device)[None, :]
 
@@ -160,17 +183,7 @@ class Evaluator:
         if self.device != "cpu":
             batch = [x.to(self.device, non_blocking=True) for x in batch]
         st = fr.net.encode(*batch)
-        # Retain only the inputs to the two policy heads. The full encoded
-        # state also contains training outputs and references to larger tensors.
-        return zip(
-            st.value,
-            st.ctx,
-            st.move_h,
-            st.tgt_h,
-            st.bench_h,
-            fr.own.numpy(),
-            fr.foe.numpy(),
-        )
+        return st, fr.own.numpy(), fr.foe.numpy()
 
     def __call__(self, *args):
         return InferenceCache(self)(*args)
@@ -186,15 +199,61 @@ class PolicyInputs:
 
 
 class InferenceCache:
-    """Cache encoded observations for one decision. Rescore the exact mask on demand."""
+    """Exact LRU for one decision. Each slot owns its storage on the model device."""
 
-    def __init__(self, model):
+    def __init__(self, model, capacity=4096):
         self.model = model
-        self.entries = {}
-        self.hits = 0
-        self.encoder_batches = 0
-        self.encoded_states = 0
-        self.max_encoder_batch = 0
+        self.capacity = capacity
+        self.entries = OrderedDict()
+        self.flips = np.empty((capacity, 2), dtype=bool)
+        self.bank = None
+        self.hits = self.evictions = 0
+        self.encoder_batches = self.encoded_states = self.max_encoder_batch = 0
+
+    def _insert(self, missing, arrays):
+        count = len(missing)
+        self.encoder_batches += 1
+        self.encoded_states += count
+        self.max_encoder_batch = max(self.max_encoder_batch, count)
+        if count < len(arrays[0]):
+            indices = list(missing.values())
+            arrays = [a[indices] for a in arrays]
+        state, own, foe = self.model.encode(*arrays)
+        tensors = (state.value, state.ctx, state.move_h, state.tgt_h, state.bench_h)
+        if self.bank is None:
+            self.bank = [t.new_empty((self.capacity, *t.shape[1:])) for t in tensors]
+        start = len(self.entries)
+        slots = np.empty(count, dtype=np.int64)
+        for i, key in enumerate(missing):
+            if len(self.entries) == self.capacity:
+                _, slot = self.entries.popitem(last=False)
+                self.evictions += 1
+            else:
+                slot = len(self.entries)
+            self.entries[key] = slots[i] = slot
+        self.flips[slots, 0] = own
+        self.flips[slots, 1] = foe
+        # Store rows in bounded buffers. Retaining individual views would
+        # pin whole old GPU batches for as long as one popular row survives.
+        if start + count <= self.capacity:
+            for dest, src in zip(self.bank, tensors):
+                dest.narrow(0, start, count).copy_(src)
+        else:
+            idx = _tensor(slots, self.model.device)
+            for dest, src in zip(self.bank, tensors):
+                dest.index_copy_(0, idx, src)
+
+    def _rank(self, choices, slots):
+        rows, inverse = np.unique(choices[:, 0], return_inverse=True)
+        choices[:, 0] = inverse
+        selected = slots[rows]
+        idx = _tensor(selected, self.model.device)
+        state = PolicyInputs(*(t.index_select(0, idx) for t in self.bank[1:]))
+        own, foe = self.flips[selected].T
+        if own.any() or foe.any():
+            commands = choices[:, 1:].reshape(-1, 2, 2)
+            commands[:] = relabel_actions_np(commands, own[inverse], foe[inverse])
+        return joint_probabilities(bare(self.model.policy), state, choices)
 
     @torch.inference_mode()
     def __call__(self, field, ids, features, history, actions, players):
@@ -206,37 +265,27 @@ class InferenceCache:
             history.reshape(n, ve.HISTORY_LEN, ve.EVENT_FIELDS),
         )
         keys = [(p, *(a[i].tobytes() for a in arrays)) for i, p in enumerate(players)]
+        if n > self.capacity:
+            raise ValueError("cache must hold at least one batch")
         missing = {}
+        # Protect all hits from eviction until every miss is installed.
         for i, key in enumerate(keys):
-            if key not in self.entries:
+            if key in self.entries:
+                self.entries.move_to_end(key)
+            else:
                 missing.setdefault(key, i)
         self.hits += n - len(missing)
         if missing:
-            self.encoder_batches += 1
-            self.encoded_states += len(missing)
-            self.max_encoder_batch = max(self.max_encoder_batch, len(missing))
-            if len(missing) < n:
-                indices = list(missing.values())
-                arrays = [a[indices] for a in arrays]
-            self.entries.update(zip(missing, self.model.encode(*arrays)))
-        found = [self.entries[k] for k in keys]
-        # Tensor views retain their batches. Evict in groups to free storage.
-        if len(self.entries) > 4096:
-            self.entries.clear()
-        # Cached features and values stay on the model device. Only copy
-        # the finished batch of scalar predictions back to the Rust caller.
-        values = torch.stack([row[0] for row in found])
+            self._insert(missing, arrays)
+        slots = np.fromiter(
+            map(self.entries.__getitem__, keys), dtype=np.int64, count=n
+        )
+        values = self.bank[0].index_select(0, _tensor(slots, self.model.device))
         if not len(actions):
             return values.cpu().numpy()
         choices = actions.reshape(-1, 5).astype(np.int64)
-        rows, inverse = np.unique(choices[:, 0], return_inverse=True)
-        choices[:, 0] = inverse
-        _, ctx, move, target, bench, own, foe = zip(*(found[i] for i in rows))
-        state = PolicyInputs(*(torch.stack(t) for t in (ctx, move, target, bench)))
-        if any(own) or any(foe):
-            commands = choices[:, 1:].reshape(-1, 2, 2)
-            commands[:] = relabel_actions_np(
-                commands, np.asarray(own)[inverse], np.asarray(foe)[inverse]
-            )
-        priors = joint_probabilities(bare(self.model.policy), state, choices)
-        return torch.cat((values, priors)).cpu().numpy()
+        # One row can expand into hundreds of move pairs. Limit temporary
+        # policy tensors without splitting a row's normalization or the encoder.
+        cuts = np.flatnonzero(np.diff(choices[:, 0] // 64)) + 1
+        priors = [self._rank(part, slots) for part in np.split(choices, cuts)]
+        return torch.cat((values, *priors)).cpu().numpy()

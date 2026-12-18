@@ -1,6 +1,8 @@
 """Optional integration tests with the Mega extension and real Foul Play states."""
 
 import argparse
+from collections import Counter
+from copy import deepcopy
 import os
 from pathlib import Path
 import subprocess
@@ -38,14 +40,15 @@ def test_neural_options_for_live_and_offline_search():
         ]
         assert parser.parse_args([*args, "auto"]).neural_batch_size == "auto"
         assert parser.parse_args([*args, "64"]).neural_batch_size == 64
-        for invalid in ("0", "65", "bad"):
+        assert parser.parse_args([*args, "512"]).neural_batch_size == 512
+        assert parser.parse_args([*args, "1"]).neural_batch_size == 1
+        for invalid in ("0", "513", "bad"):
             with pytest.raises(SystemExit):
                 parser.parse_args([*args, invalid])
         if live:
+            assert parser.parse_args([]).neural_samples_per_bring == 3
             with pytest.raises(SystemExit):
-                parser.parse_args([*args, "1"])
-        else:
-            assert parser.parse_args([*args, "1"]).neural_batch_size == 1
+                parser.parse_args(["--neural-samples-per-bring", "0"])
 
 
 def test_tuning_prefers_smaller_batches_when_throughput_is_close(monkeypatch):
@@ -62,6 +65,8 @@ def test_tuning_prefers_smaller_batches_when_throughput_is_close(monkeypatch):
     size, rates = neural.tune_batch_size(None, live=True)
     assert size == 8
     assert min(rates) == 4 and rates[16] == 250
+    _, rates = neural.tune_batch_size(argparse.Namespace(device="mps"), live=True)
+    assert {128, 256, 512}.issubset(rates)
 
 
 def test_mps_selection(monkeypatch):
@@ -105,9 +110,10 @@ def test_value_credit_and_policy_only_resumption(native):
     assert perspectives == {0, 1}
     assert sum(report["depth_counts"]) == report["simulations"] == 512
     assert report["max_depth"] >= 2
-    assert sum(w[0] for w in report["worlds"]) == 512
+    assert report["sample_visits"] == [256, 256]
+    assert len(report["worlds"]) == 1
     for n, ours, theirs in report["worlds"]:
-        assert n == 256
+        assert n == 512
         for arms in (ours, theirs):
             assert sum(v for _, _, v in arms) == n
             assert all(0 <= score <= v for _, score, v in arms)
@@ -115,6 +121,34 @@ def test_value_credit_and_policy_only_resumption(native):
     _, ours, theirs = single["worlds"][0]
     assert sum(score for _, score, _ in ours) == 0.75
     assert sum(score for _, score, _ in theirs) == 0.25
+
+
+def test_shared_schedule_and_large_batches(native):
+    import numpy as np
+
+    def predict(*args):
+        return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    states = [OPENING] * 2
+
+    def run(**opts):
+        return native.search(states, predict, milliseconds=0, seed=7, **opts)
+
+    for batch in (1, 512):
+        result = run(batch_size=batch, iterations=1536, schedule=[0, 0, 1])
+        assert result["sample_visits"] == [1024, 512]
+        assert result["worlds"][0][0] == 1536
+        assert result["transition_hits"] > 0
+        assert result["shared_decision_reuses"] > 0
+        assert sum(row[2] for row in result["worlds"][0][1]) == 1536
+        assert (
+            result["worlds"]
+            == run(batch_size=batch, iterations=1536, schedule=[0, 0, 1])["worlds"]
+        )
+    assert [w[0] for w in run(iterations=100, shared=False)["worlds"]] == [50, 50]
+    for schedule in ([], [0, 2]):
+        with pytest.raises(ValueError):
+            run(iterations=3, schedule=schedule)
 
 
 def test_invalid_predictions_and_budgets(native):
@@ -128,21 +162,9 @@ def test_invalid_predictions_and_budgets(native):
         )
 
 
-def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatch):
-    pytest.importorskip("vgc_engine")
-    pytest.importorskip("vgc_trainer")
-    torch = pytest.importorskip("torch")
-    from fp.search import neural
-
-    path = ROOT.parent / "openVGCengine/models/ckpt_75000.pt"
-    if not path.exists():
-        pytest.skip("release checkpoint not installed")
-    monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", str(path))
-    monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
-    monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
+@pytest.fixture
+def turn_battle(monkeypatch):
     monkeypatch.setattr(FoulPlayConfig, "pokemon_format", "gen9championsvgc2026regmc")
-    monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
-    monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 250, raising=False)
     monkeypatch.setattr(
         SmogonSets, "get_random_spread", lambda _: PokemonSpread("bold", EVS, 1)
     )
@@ -154,6 +176,43 @@ def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatc
         if i >= 2:
             p.name = "none"
             p.hp = 0
+    return battle
+
+
+def test_pool_preserves_draw_weights_and_known_reserves(turn_battle):
+    from fp.search import neural
+
+    for n, expected in enumerate((6, 3, 1)):
+        observed = deepcopy(turn_battle)
+        if n >= 1:
+            observed.opponent.reserve[0].revealed = True
+        if n == 2:
+            observed.opponent.reserve[1].hp = 0
+        states, masks, schedule = neural.sample_pool(observed, 3)
+        assert len(states) == len(masks) == expected
+        assert Counter(schedule) == {i: 3 for i in range(expected)}
+    observed.opponent.reserve[2].revealed = True
+    with pytest.raises(ValueError, match="no compatible"):
+        neural.sample_pool(observed, 3)
+
+
+def test_shared_pool_uses_foul_play_selection_and_legal_moves(
+    native, monkeypatch, turn_battle
+):
+    pytest.importorskip("vgc_engine")
+    pytest.importorskip("vgc_trainer")
+    torch = pytest.importorskip("torch")
+    from fp.search import neural
+
+    path = ROOT.parent / "openVGCengine/models/ckpt_75000.pt"
+    if not path.exists():
+        pytest.skip("release checkpoint not installed")
+    monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", str(path))
+    monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
+    monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
+    monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
+    monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 250, raising=False)
+    battle = turn_battle
     before = battle_to_poke_engine_state(battle).to_string()
     select = main.select_move_from_mcts_results
     captured = []
@@ -171,8 +230,8 @@ def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatc
     finally:
         neural.load_model.cache_clear()
         torch.set_num_threads(original_threads)
-    assert len(captured) == 4
-    assert [w for _, w, _ in captured] == [0.25] * 4
+    assert len(captured) == 1
+    assert captured[0][1] == 1.0
     assert before == battle_to_poke_engine_state(battle).to_string()
     for result, _, _ in captured:
         assert result.total_visits > 0
@@ -265,6 +324,25 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         np.testing.assert_allclose(rank(pairs[::-1]), probs[::-1])
         np.testing.assert_array_equal(rank(pairs[:1]), [1.0])
         assert cache.hits >= 6
+        # Insert A, B, refresh A, then insert C. Only B should be evicted.
+        small = InferenceCache(model, capacity=2)
+        row = [a.reshape(2, -1)[0].copy() for a in batches[0][:4]]
+
+        def query(delta):
+            changed = row[0].copy()
+            changed[0] += delta
+            return small(changed, *row[1:], empty, players[:1])
+
+        a = query(0)
+        b = query(1)
+        np.testing.assert_array_equal(query(0), a)
+        query(2)
+        assert small.evictions == 1
+        assert len(small.entries) == 2
+        np.testing.assert_array_equal(query(0), a)
+        assert small.encoded_states == 3
+        np.testing.assert_array_equal(query(1), b)
+        assert small.encoded_states == 4
         # Measure the tensors actually reaching the encoder and policy head,
         # independently of the number of in-flight Rust walks.
         batches_seen = []

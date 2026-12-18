@@ -63,14 +63,25 @@ class SaveReplay(Enum):
 
 
 def add_neural_options(parser, *, live):
-    minimum = 4 if live else 1
+    def positive_count(value):
+        if value.isdecimal() and int(value) > 0:
+            return int(value)
+        raise argparse.ArgumentTypeError("expected a positive sample count")
+
+    if live:
+        parser.add_argument(
+            "--neural-samples-per-bring",
+            type=positive_count,
+            default=3,
+            help="Spread draws per compatible opponent reserve pair",
+        )
 
     def batch_size(value):
         if value == "auto":
             return value
-        if value.isdecimal() and minimum <= int(value) <= 64:
+        if value.isdecimal() and 1 <= int(value) <= 512:
             return int(value)
-        raise argparse.ArgumentTypeError(f"expected auto or {minimum} to 64")
+        raise argparse.ArgumentTypeError("expected auto or 1 to 512")
 
     parser.add_argument(
         "--neural-checkpoint",
@@ -91,7 +102,7 @@ def add_neural_options(parser, *, live):
         "--neural-batch-size",
         type=batch_size,
         metavar="N|auto",
-        help=f"In-flight searches ({minimum} to 64) or auto-tune at startup. Defaults to auto on MPS and 32 on CPU.",
+        help="In-flight searches (1 to 512) or auto-tune at startup. Defaults to auto on MPS and 32 on CPU.",
     )
 
 
@@ -109,6 +120,7 @@ class _FoulPlayConfig:
     neural_batch_size: int | str | None = None
     neural_precision: str = "fp32"
     neural_threads: int = 4
+    neural_samples_per_bring: int = 3
     search_time_ms: int
     parallelism: int
     run_count: int
@@ -209,6 +221,7 @@ class _FoulPlayConfig:
         self.neural_batch_size = args.neural_batch_size
         self.neural_precision = args.neural_precision
         self.neural_threads = args.neural_threads
+        self.neural_samples_per_bring = args.neural_samples_per_bring
         self.websocket_uri = args.websocket_uri
         self.username = args.ps_username
         self.password = args.ps_password

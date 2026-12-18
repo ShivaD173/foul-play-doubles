@@ -1,6 +1,6 @@
 # Neural scoring in Foul Play doubles
 
-This optional integration targets Gen 9 Champions VGC 2026 Reg M-C with open team sheets. Foul Play runs the battle, chooses the team at preview, samples the opponent's reserves and spreads, and combines the four sampled policies. The model supplies two predictions during turn search.
+This optional integration targets Gen 9 Champions VGC 2026 Reg M-C with open team sheets. Foul Play runs the battle, chooses the team at preview, samples the opponent's reserves and spreads, and searches one shared decision tree. The model supplies two predictions during turn search.
 
 - Each side's probability for a legal command pair is P(A) × P(B given A), including targets, switches and conditional Mega choices. This orders the options for progressive widening.
 - The player's predicted value at a nonterminal leaf gives a reward of `clamp((value + 1) / 2, 0, 1)`. Foul Play supplies terminal results and backs up complementary scores.
@@ -48,7 +48,7 @@ python -m fp.search.neural neural/opening.state \
   --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
 ```
 
-The fixture is a synthetic four-on-four opening. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`. The final choice uses Foul Play's usual sampling among moves within 75% of the leading visit share.
+The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`. The final choice uses Foul Play's usual sampling among moves within 75% of the leading visit share.
 
 ## Apple Silicon and batch sizing
 
@@ -57,17 +57,19 @@ Use a native arm64 Python environment on macOS. With the shell environment above
 ```sh
 python -m fp.search.neural neural/opening.state \
   --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
-  --neural-device mps --neural-precision fp16 --neural-batch-size auto \
+  --neural-device mps --neural-precision fp32 --neural-batch-size auto \
   --search-time-ms 5000
 ```
 
 Use the same flags with `run.py` for live battles. Foul Play groups uncached observations from the in-flight simulations into one tensor batch on Apple Metal. The transformer, FP32 value head and FP32 move scoring run on the GPU. Cached features stay on the GPU for revisits. Only the final batch of values and move probabilities comes back to Rust. Foul Play handles battle simulation, legal actions, widening and tree search on the CPU. FP16 can change predictions. Use `--neural-precision fp32` to compare.
 
 - `--neural-device cpu` is the default. `mps` requires an available MPS backend and fails early if it is missing. `auto` selects MPS when available and falls back to CPU if unavailable. Device selection checks compatibility. To compare actual speed, repeat the command with `--neural-device cpu --neural-precision fp32` and compare completed simulations and depth.
-- `--neural-batch-size auto` is the MPS default. Before connecting, the client warms up and times two 400 ms searches per candidate on the bundled opening. It tries 4, 8, 16, 32 and 64 in-flight simulations. Offline search also tries 1. The tuner chooses the smallest batch within 3% of the best measured simulations per second. Startup takes several extra seconds outside the turn budget. The result is reused for the process. Live positions and four-team sampling can have different throughput.
-- To skip tuning, set a fixed size such as `--neural-batch-size 16`. CPU defaults to 32. The allowed range is 1–64 offline and 4–64 live, where four teams each need an initial simulation. A batch limits in-flight walks. The actual number of neural inputs varies with cache hits and which sides need rankings. Larger batches delay tree updates and can change the search.
+- `--neural-batch-size auto` is the MPS default. Before connecting, the client warms up and times two 400 ms searches per candidate on the bundled opening. It tries 4, 8, 16, 32 and 64 in-flight simulations, plus 128, 256 and 512 on MPS. Offline search also tries 1. The tuner chooses the smallest batch within 3% of the best measured simulations per second. Startup takes several extra seconds outside the turn budget. The result is reused for the process. Live positions with multiple possible teams can have different throughput.
+- To skip tuning, set a fixed size such as `--neural-batch-size 16`. CPU defaults to 32. The allowed range is 1–512 offline and live. A batch limits in-flight walks. The actual number of neural inputs varies with cache hits and which sides need rankings. Larger batches delay tree updates and can change the search.
 
 The offline JSON includes `device`, `precision`, `batch_size` and, after tuning, `simulations_per_second_by_batch`. The client logs these settings at startup. Check `encoder_batches`, `mean_encoder_batch` and `max_encoder_batch` to see how many states actually ran together after cache lookups. The client logs these statistics each turn. For a reproducible comparison across precisions, pin the same batch size and iteration count.
+
+The search report includes `sample_visits` for each distinct team, `transition_hits` and `transition_misses` for reused and newly generated simulator branches, `shared_decision_reuses` for additional concrete nodes matched to existing decisions below the root, and `coalesced_rankings` for duplicate requests avoided within a batch. `inference_hits` includes duplicate observations within the batch. `inference_evictions` counts replaced cache entries.
 
 ## Use with the client
 
@@ -80,13 +82,21 @@ Keep the environment above and append these flags to the usual `python run.py` c
 
 The checkpoint is loaded once before connecting. Omitting `--neural-checkpoint` preserves the existing client and its dependency set. FP32 is the default neural precision. BF16 casts the transformer below the root while retaining FP32 policy and value heads. Use FP32 on CPUs where BF16 is slow or unavailable.
 
-For neural turn decisions the four sampled trees share one soft time budget and model batch. A running inference cannot be interrupted. The engine completes one initial rollout per sample, so very short budgets can overrun. Team preview continues to use Foul Play's usual worker pool and `--search-parallelism`.
+### One tree for a fixed pool of teams
+
+For each turn, Foul Play enumerates the opponent's possible pairs of reserves. After the leads are known there are six pairs. One revealed reserve leaves three pairs, and two leave one. A fainted reserve always counts as brought. Each compatible pair has equal weight.
+
+Use `--neural-samples-per-bring 3` (the default) to draw three sets of spreads per pair. Each living Pokémon gets an independent draw from Foul Play's existing spread sampler. At the opening this gives 18 draws. Identical teams share one simulation state and keep their combined weight. Each pass through the shuffled schedule uses every draw once. Each simulation keeps its team through all turns, replacements and ranking requests. Lower the flag to 1 for more repeated visits per team.
+
+Our move statistics, visit counts and widening are shared at the root and after matching observed histories. A child is identified by its parent, our command pair, the player's encoded observation and our legal pairs. The observation is an approximation of the public history, subject to the event limitations below. Each sample retains its opponent actions, scores and weighted simulator transitions. A switch or damage roll from one team cannot be replayed on a different team. The usual Foul Play selector receives one root policy.
+
+Team sampling and search share the turn budget. The engine reduces the in-flight limit near the deadline. An inference already running can finish late, especially with large batches and short budgets. Team preview continues to use Foul Play's usual worker pool and `--search-parallelism`.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, expands with its own reversible battle instructions and backpropagates. All root options are eligible. There is no neural root ranking or root evaluation. Below the root, the engine opens `min(legal_count, 64, ceil(sqrt(max(1, visits))))` pairs per side. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters. All root options are eligible. There is no neural root ranking or root evaluation. Below the root, the engine opens `min(legal_count, 64, ceil(sqrt(max(1, visits))))` pairs per side. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 
-The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. At a new leaf it caches the value and the inputs to the policy heads. It generates and scores legal pairs for both sides only when selection needs them on a revisit. Each ranking uses the current legal pairs, including their order and Mega flags. The per-decision cache clears after 4,096 observations. At width 512 its FP32 policy tensors take about 44 KiB per observation, or 176 MiB for 4,096 entries, plus observation keys and bookkeeping.
+The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. At a new leaf it caches the value and the inputs to the policy heads. It generates and scores legal pairs for both sides only when selection needs them on a revisit. Each ranking uses the current legal pairs, including their order and Mega flags. The evaluator precomputes the frozen move embeddings once. The per-decision cache stores up to 4,096 exact observations, including perspective and history. It evicts the least recently used entries individually. A fixed tensor buffer on the inference device avoids keeping old batches alive through individual row views. The encoder handles the whole batch of unique misses. The policy heads process groups of up to 64 observation rows to bound temporary memory. At width 512 its FP32 policy tensors take about 44 KiB per observation, or 176 MiB for 4,096 entries, plus observation keys and bookkeeping.
 
 All transformer layers attend to the full history. After the final attention step, the feed-forward layer runs only on the field and Pokémon tokens used by the value and policy heads.
 
@@ -100,7 +110,28 @@ cargo test --release --locked --manifest-path neural/Cargo.toml
 
 The Rust parity test feeds the upstream heuristic scores through the adapter one iteration at a time and checks both sides' complete root results against the unmodified engine. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.
 
-## Timing check
+## Shared-tree timing check
+
+These are single five-second runs on an AMD EPYC 9V74, PyTorch 2.14 CPU, four threads, BF16 encoder and FP32 heads. Both builds were warmed up. We used the open-team-sheet fixture with fixed pools, five possible EV spreads drawn independently per living Pokémon and search seed 0. Timings exclude loading the model and constructing the pool. The four-team rows use the same four teams. The other rows cover all six possible reserve pairs. Results vary across runs and hardware.
+
+| Search | Teams | Batch limit | Simulations | Mean depth | Max depth |
+|---|---:|---:|---:|---:|---:|
+| Independent at `1c1b22a` | 4 | 64 | 2,935 | 1.19 | 4 |
+| Shared | 4 | 64 | 2,455 | 1.34 | 3 |
+| Shared | 6 | 64 | 2,719 | 1.23 | 3 |
+| Shared | 12 | 64 | 2,535 | 1.24 | 3 |
+| Shared | 18 | 32 | 2,453 | 1.20 | 3 |
+| Shared | 18 | 64 | 2,659 | 1.20 | 3 |
+| Shared | 18 | 128 | 2,730 | 1.17 | 3 |
+| Shared | 18 | 256 | 2,891 | 1.14 | 2 |
+| Shared | 18 | 512 | 2,878 | 1.11 | 2 |
+| Shared | 30 | 64 | 2,759 | 1.19 | 3 |
+
+In this opening, sharing four teams increased mean depth and reduced throughput. With 18 teams, batch 256 completed about 9% more simulations than batch 64, with a lower mean depth. This measures CPU search throughput only. Run the tuner locally for Apple Metal.
+
+In a separate 8,500-simulation run with 18 teams, batch 128 and seed 42, we replayed the previous cache replacement rule on the same 15,456 observation requests. The LRU avoided 3,564 encodings versus 2,404 with full clears. The search reused 4,737 decisions below the root and 3,352 concrete simulator branches.
+
+## Earlier independent-tree timing check
 
 We compared commit `a5fc4fe` with deferred ranking and the shortened final feed-forward pass on an AMD EPYC 9V74. Both builds used the same checkpoint, BF16 encoder, FP32 heads, PyTorch 2.14 CPU, four threads and a batch limit of 32. We warmed each build for 64 iterations, then alternated the order of the builds across three five-second searches. Timings exclude model loading and team sampling.
 

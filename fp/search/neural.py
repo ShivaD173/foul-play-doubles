@@ -3,6 +3,7 @@
 import argparse
 from copy import deepcopy
 from functools import lru_cache
+from itertools import combinations
 import json
 import logging
 import random
@@ -22,8 +23,9 @@ OPENING = Path(__file__).resolve().parents[2] / "neural/opening.state"
 def tune_batch_size(model, *, live):
     """Measure full searches on a fixed opening before the first timed decision."""
     states = [OPENING.read_text().strip()]
-    # Live search reserves at least one in-flight walk per sampled team.
     sizes = (4, 8, 16, 32, 64) if live else (1, 4, 8, 16, 32, 64)
+    if getattr(model, "device", None) == "mps":
+        sizes += (128, 256, 512)
     rates = {size: 0.0 for size in sizes}
     for size in sizes:
         search(
@@ -87,6 +89,7 @@ def search(states, model, **budget):
     result["inference_hits"] = cache.hits if cache is not None else 0
     if cache is not None:
         result.update(
+            inference_evictions=cache.evictions,
             encoder_batches=cache.encoder_batches,
             mean_encoder_batch=cache.encoded_states / max(1, cache.encoder_batches),
             max_encoder_batch=cache.max_encoder_batch,
@@ -115,7 +118,7 @@ def configured_model():
 
 def sample_state(sample, battle):
     # The live client can leave zero-HP 'none' placeholders for unpicked sets.
-    # Normalize only the independent sample. Keep fainted team members.
+    # Normalize only the sampled copy. Keep fainted team members.
     sample.user.reserve = [p for p in sample.user.reserve if p.name != "none"]
     if len(sample.user.reserve) != 2 or len(sample.opponent.reserve) != 2:
         raise ValueError("neural search requires four brought Pokémon on each side")
@@ -134,35 +137,72 @@ def sample_state(sample, battle):
     return battle_to_poke_engine_state(sample).to_string(), seen
 
 
-def search_samples(battle, battles):
+def sample_pool(battle, samples_per_bring):
+    """Return unique concrete teams and a schedule retaining duplicate draws."""
+    from fp.search.main import populate_spreads
+
+    reserves = [p for p in battle.opponent.reserve if p.name != "none"]
+    required = {i for i, p in enumerate(reserves) if p.revealed or p.hp <= 0}
+    pool = {}
+    schedule = []
+    for pair in combinations(range(len(reserves)), 2):
+        if not required.issubset(pair):
+            continue
+        for _ in range(samples_per_bring):
+            sample = deepcopy(battle)
+            candidates = [p for p in sample.opponent.reserve if p.name != "none"]
+            sample.opponent.reserve = [candidates[i] for i in pair]
+            populate_spreads(sample, len(schedule))
+            sample.opponent.slot_a.lock_moves()
+            sample.opponent.slot_b.lock_moves()
+            state, masks = sample_state(sample, battle)
+            schedule.append(pool.setdefault((state, tuple(masks)), len(pool)))
+    if not pool:
+        raise ValueError("no compatible four-Pokémon opponent team")
+    states, masks = zip(*pool)
+    return list(states), list(masks), schedule
+
+
+def search_samples(battle):
     model = configured_model()
     start = perf_counter()
-    states, masks = zip(*(sample_state(b, battle) for b, _ in battles))
+    states, masks, schedule = sample_pool(
+        battle, FoulPlayConfig.neural_samples_per_bring
+    )
     ms = max(1, FoulPlayConfig.search_time_ms - int((perf_counter() - start) * 1000))
     result = search(
-        list(states),
+        states,
         model,
-        seen=list(masks),
+        seen=masks,
+        schedule=schedule,
         turn=max(1, int(battle.turn)),
         seed=secrets.randbits(64),
         milliseconds=ms,
     )
     logger.info(
-        "Neural MCTS: %s iterations, depth counts %s, %.1f ms, %s inference hits, "
+        "Neural MCTS: %s teams (%s draws), %s iterations, depth counts %s, %.1f ms, "
+        "%s shared decisions reused, %s/%s transition hits, %s coalesced rankings, "
+        "%s/%s inference hits (%s evictions), "
         "%s encoder batches on %s (mean %.1f states, max %s)",
+        len(states),
+        len(schedule),
         result["simulations"],
         result["depth_counts"],
         result["elapsed_ms"],
+        result["shared_decision_reuses"],
+        result["transition_hits"],
+        result["transition_hits"] + result["transition_misses"],
+        result["coalesced_rankings"],
         result["inference_hits"],
+        result["rows"],
+        result["inference_evictions"],
         result["encoder_batches"],
         model.device,
         result["mean_encoder_batch"],
         result["max_encoder_batch"],
     )
-    return [
-        (world, chance, i)
-        for i, (world, (_, chance)) in enumerate(zip(result["worlds"], battles))
-    ]
+    (root,) = result["worlds"]
+    return [(root, 1.0, 0)]
 
 
 def main():

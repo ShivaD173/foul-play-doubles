@@ -9,7 +9,114 @@ type Pair = (MoveChoice, MoveChoice);
 pub type Row = ((String, String), f32, u32);
 pub type ResultRows = (u32, Vec<Row>, Vec<Row>);
 
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+// The history is implicit in the parent. Never key a decision by private
+// spreads, opponent command indices, exact hidden HP, or a hash alone.
+#[derive(Hash, PartialEq, Eq)]
+struct Observation {
+    action: usize,
+    frame: Vec<u32>,
+    legal: Vec<Pair>,
+}
+
+impl Observation {
+    fn new(action: usize, view: &Batch, legal: &[Pair]) -> Self {
+        debug_assert_eq!(view.players, [0]);
+        let frame = view
+            .field
+            .iter()
+            .chain(&view.features)
+            .map(|x| x.to_bits())
+            .chain(view.ids.iter().chain(&view.history).map(|&x| x as u32))
+            .collect();
+        Self {
+            action,
+            frame,
+            legal: legal.to_vec(),
+        }
+    }
+}
+
+// One decision tree shared by all sampled teams. Every private transition
+// retains its own engine node, opponent arms and weighted instruction list.
+#[derive(Default)]
+struct Decision {
+    arms: OnceCell<Vec<MoveNode>>,
+    ranking: Cell<bool>,
+    visits: Cell<u32>,
+    pending: Cell<u32>,
+    children: RefCell<HashMap<Observation, Rc<Decision>>>,
+}
+
+fn copy_order(arms: &[MoveNode]) -> Vec<MoveNode> {
+    arms.iter().map(|a| MoveNode::new(a.move_choice)).collect()
+}
+
+#[derive(Default)]
+struct Binding {
+    public: Option<Rc<Decision>>,
+    // The engine's i8 in-flight count is too small for 512 concurrent walks.
+    pending: Cell<u32>,
+    ranking: Cell<Option<usize>>,
+}
+
+struct Step<'a> {
+    parent: &'a Node,
+    binding: Rc<Binding>,
+    i: usize,
+    j: usize,
+}
+
+impl Step<'_> {
+    fn reserve(&self) {
+        let options = self.parent.options.get().unwrap();
+        self.binding.pending.set(self.binding.pending.get() + 1);
+        if let Some(d) = &self.binding.public {
+            d.arms.get().unwrap()[self.i].add_virtual_loss();
+            d.pending.set(d.pending.get() + 1);
+        } else {
+            options.s1[self.i].add_virtual_loss();
+        }
+        options.s2[self.j].add_virtual_loss();
+    }
+
+    fn backup(&self, score: f32) {
+        let options = self.parent.options.get().unwrap();
+        if let Some(d) = &self.binding.public {
+            d.arms.get().unwrap()[self.i].add_result(score);
+            d.visits.set(d.visits.get() + 1);
+        }
+        // Retain per-sample diagnostics, never use their side-one scores
+        // for shared selection. The state belongs to this walk and is dropped.
+        options.s1[self.i].add_result(score);
+        options.s2[self.j].add_result(1.0 - score);
+        self.parent.times_visited.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let options = self.parent.options.get().unwrap();
+        self.binding.pending.set(self.binding.pending.get() - 1);
+        if let Some(d) = &self.binding.public {
+            d.arms.get().unwrap()[self.i].remove_virtual_loss();
+            d.pending.set(d.pending.get() - 1);
+        } else {
+            options.s1[self.i].remove_virtual_loss();
+        }
+        options.s2[self.j].remove_virtual_loss();
+    }
+}
+
 pub struct World {
+    shared: bool,
+    bindings: RefCell<HashMap<usize, Rc<Binding>>>,
+    pub hits: Cell<usize>,
+    pub merges: Cell<usize>,
+    pub coalesced: Cell<usize>,
     root: Arc<Node>,
     children: ChildMap,
     start: State,
@@ -18,6 +125,75 @@ pub struct World {
 }
 
 impl World {
+    pub fn connect(worlds: &mut [Self]) -> Result<(), String> {
+        let first = &worlds[0];
+        let team = first.start.sides[0].serialize();
+        let root = Rc::new(Decision {
+            arms: OnceCell::from(copy_order(&first.root.options.get().unwrap().s1)),
+            ..Default::default()
+        });
+        for world in worlds {
+            let moves = &world.root.options.get().unwrap().s1;
+            if team != world.start.sides[0].serialize()
+                || !moves.iter().map(|a| a.move_choice).eq(root
+                    .arms
+                    .get()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a.move_choice))
+            {
+                return Err(
+                    "shared search requires identical player teams and root actions".into(),
+                );
+            }
+            world.shared = true;
+            world.bindings.get_mut().insert(
+                world.root.as_key(),
+                Rc::new(Binding {
+                    public: Some(root.clone()),
+                    ..Default::default()
+                }),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn combined(worlds: &[Self]) -> ResultRows {
+        let first = &worlds[0];
+        let bindings = first.bindings.borrow();
+        let root = bindings[&first.root.as_key()].public.as_ref().unwrap();
+        let mut ours = first.result().1;
+        for (row, arm) in ours.iter_mut().zip(root.arms.get().unwrap()) {
+            row.1 = arm.total_score_f32();
+            row.2 = arm.visits.load(Ordering::Relaxed);
+        }
+        // Opponent switch indices can name different Pokémon across samples.
+        // Combine by command label for reporting only, never during selection.
+        let mut theirs = std::collections::BTreeMap::new();
+        for world in worlds {
+            for (cmd, score, visits) in world.result().2 {
+                let entry = theirs.entry(cmd).or_insert((0.0, 0));
+                entry.0 += score;
+                entry.1 += visits;
+            }
+        }
+        (
+            root.visits.get(),
+            ours,
+            theirs
+                .into_iter()
+                .map(|(cmd, (s, n))| (cmd, s, n))
+                .collect(),
+        )
+    }
+
+    pub fn visits(&self) -> u32 {
+        self.root.times_visited.load(Ordering::Relaxed)
+    }
+    pub fn transitions(&self) -> usize {
+        self.children.len()
+    }
+
     pub fn new(mut state: State, turn: u16, seen: [u8; 2]) -> Result<Self, String> {
         let adapter = Adapter::new(&state, turn)?;
         let trace = Trace::root(&state, seen);
@@ -45,8 +221,14 @@ impl World {
         {
             return Err("no root decision".into());
         }
+        let root = Node::new_root(a, b);
         Ok(Self {
-            root: Node::new_root(a, b),
+            shared: false,
+            bindings: RefCell::new(HashMap::from([(root.as_key(), Rc::default())])),
+            hits: Cell::new(0),
+            merges: Cell::new(0),
+            coalesced: Cell::new(0),
+            root,
             children: ChildMap::new(),
             start: state,
             adapter,
@@ -91,7 +273,8 @@ impl World {
 pub struct Walk<'a> {
     world: &'a World,
     node: &'a Node,
-    path: Vec<PathStep>,
+    path: Vec<Step<'a>>,
+    requested_ours: bool,
     state: State,
     trace: Trace,
     moves: MoveOptions,
@@ -125,6 +308,7 @@ impl<'a> Walk<'a> {
     pub fn new(world: &'a World) -> Self {
         Self {
             world,
+            requested_ours: false,
             node: &world.root,
             state: world.start.clone(),
             trace: world.trace,
@@ -143,12 +327,55 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    // Match the public decision even on the first visit from a new team.
+    fn bind(&self, view: &Batch) -> Rc<Binding> {
+        let previous = self.path.last().expect("root is already bound");
+        let public = previous.binding.public.as_ref().map(|parent| {
+            let key = Observation::new(previous.i, view, &self.moves.side_one_combined_options);
+            let mut children = parent.children.borrow_mut();
+            let d = children
+                .entry(key)
+                .and_modify(|_| {
+                    self.world.merges.set(self.world.merges.get() + 1);
+                })
+                .or_default()
+                .clone();
+            // A concrete leaf may have received value backups before its
+            // first selection. Credit those visits exactly once.
+            d.visits
+                .set(d.visits.get() + self.node.times_visited.load(Ordering::Relaxed));
+            d
+        });
+        let binding = Rc::new(Binding {
+            public,
+            ..Default::default()
+        });
+        self.world
+            .bindings
+            .borrow_mut()
+            .insert(self.node.as_key(), binding.clone());
+        binding
+    }
+
     pub fn install(&mut self, mut scores: &[f32]) {
-        // Several in-flight paths can reach the same outcome before inference.
-        // Never replace options once visits have been recorded on them.
+        let binding = self.world.bindings.borrow()[&self.node.as_key()].clone();
+        binding.ranking.set(None);
         self.node.options.get_or_init(|| {
+            // Another sampled team can finish the same public ranking in
+            // this batch. Consume exactly the logits this walk requested.
+            let pairs = &mut self.moves.side_one_combined_options;
+            let s1 = if let Some(d) = &binding.public {
+                if self.requested_ours {
+                    let order = ranked(pairs, &mut scores);
+                    let _ = d.arms.set(order);
+                    d.ranking.set(false);
+                }
+                copy_order(d.arms.get().unwrap())
+            } else {
+                ranked(pairs, &mut scores)
+            };
             Box::new(SharedNodeOptions {
-                s1: ranked(&mut self.moves.side_one_combined_options, &mut scores),
+                s1,
                 s2: ranked(&mut self.moves.side_two_combined_options, &mut scores),
             })
         });
@@ -156,7 +383,15 @@ impl<'a> Walk<'a> {
         self.moves.side_two_combined_options.clear();
     }
 
-    fn value(&mut self, batch: &mut Batch) -> Result<Request, String> {
+    fn append_view(batch: &mut Batch, view: Batch) {
+        batch.field.extend(view.field);
+        batch.ids.extend(view.ids);
+        batch.features.extend(view.features);
+        batch.history.extend(view.history);
+        batch.players.push(0);
+    }
+
+    fn value(&self, batch: &mut Batch) -> Result<Request, String> {
         let outcome = self.state.battle_is_over();
         if outcome != 0. {
             return Ok(Request::Terminal(outcome.max(0.)));
@@ -167,12 +402,11 @@ impl<'a> Walk<'a> {
             .adapter
             .project(&self.state, &self.trace, self.node.depth)?;
         self.world.adapter.encode(&b, 0, batch);
-        // Most leaves are never revisited. Defer generating legal pairs and
-        // scoring both policies until selection actually enters this node.
         Ok(Request::Value(row))
     }
 
     pub fn advance(&mut self, rng: &mut StdRng, batch: &mut Batch) -> Result<Request, String> {
+        let mut fresh = false;
         loop {
             let node = self.node;
             if self.path.len() > 64 {
@@ -181,36 +415,85 @@ impl<'a> Walk<'a> {
             if node.depth >= MCTS_MAX_DEPTH || self.state.battle_is_over() != 0. {
                 return self.value(batch);
             }
-            if node.options.get().is_none() {
+            let bound = self.world.bindings.borrow().get(&node.as_key()).cloned();
+            let binding = if node.options.get().is_some() {
+                bound.expect("ranked node has a binding")
+            } else {
+                // The owner installs the ranking first, before any walks resume.
+                if let Some(offset) = bound.as_ref().and_then(|b| b.ranking.get()) {
+                    self.world.coalesced.set(self.world.coalesced.get() + 1);
+                    return Ok(Request::Rank(offset));
+                }
                 self.options()?;
-                let pairs = [
-                    &self.moves.side_one_combined_options,
-                    &self.moves.side_two_combined_options,
-                ];
-                if pairs.iter().any(|p| p.len() > 1) {
-                    let b = self
-                        .world
-                        .adapter
-                        .project(&self.state, &self.trace, node.depth)?;
-                    let offset = batch.actions.len() / 5;
-                    for (s, p) in pairs.into_iter().enumerate() {
-                        if p.len() > 1 {
-                            self.world.adapter.encode(&b, s as u8, batch);
-                            actions(batch, s, p);
-                        }
+                let b = self
+                    .world
+                    .adapter
+                    .project(&self.state, &self.trace, node.depth)?;
+                let mut view = Batch::default();
+                if self.world.shared {
+                    self.world.adapter.encode(&b, 0, &mut view);
+                }
+                let binding = bound.unwrap_or_else(|| self.bind(&view));
+                // A new concrete transition can lead to an existing public
+                // position. Expand one new public decision per simulation.
+                if fresh && binding.public.as_ref().unwrap().visits.get() == 0 {
+                    let row = batch.players.len();
+                    Self::append_view(batch, view);
+                    return Ok(Request::Value(row));
+                }
+                let need_ours = binding
+                    .public
+                    .as_ref()
+                    .is_none_or(|d| d.arms.get().is_none());
+                // Another team can be waiting for exactly the same public
+                // ordering. Queue only our private opponent row in that case.
+                let waiting = need_ours
+                    && binding
+                        .public
+                        .as_ref()
+                        .is_some_and(|d| d.ranking.replace(true));
+                if waiting {
+                    self.world.coalesced.set(self.world.coalesced.get() + 1);
+                }
+                self.requested_ours = need_ours && !waiting;
+                let offset = batch.actions.len() / 5;
+                if self.requested_ours && self.moves.side_one_combined_options.len() > 1 {
+                    if self.world.shared {
+                        Self::append_view(batch, view);
+                    } else {
+                        self.world.adapter.encode(&b, 0, batch);
                     }
+                    actions(batch, 0, &self.moves.side_one_combined_options);
+                }
+                if self.moves.side_two_combined_options.len() > 1 {
+                    self.world.adapter.encode(&b, 1, batch);
+                    actions(batch, 1, &self.moves.side_two_combined_options);
+                }
+                if waiting || batch.actions.len() / 5 > offset {
+                    binding.ranking.set(Some(offset));
                     return Ok(Request::Rank(offset));
                 }
                 self.install(&[]);
-            }
+                binding
+            };
 
-            // With options already installed, the engine uses its unmodified
-            // root policy, widen_k, first-play urgency and UCB on both sides.
-            let (i, j) = node.select_move_pair(&self.state, &mut self.moves);
+            // Use the engine's original FPU, widening and UCB on each side,
+            // with separate parent counts for public and private decisions.
+            let opts = node.options.get().unwrap();
+            let private_n = node.times_visited.load(Ordering::Relaxed) + binding.pending.get();
+            let (ours, our_n) = match &binding.public {
+                Some(d) => (d.arms.get().unwrap(), d.visits.get() + d.pending.get()),
+                None => (&opts.s1, private_n),
+            };
+            let i = node.maximize_ucb_for_side(ours, our_n.max(1));
+            let j = node.maximize_ucb_for_side(&opts.s2, private_n.max(1));
             let children = &self.world.children;
             let existing = children.get(&(node.as_key(), i, j)).map(|b| b.sample(rng));
             let child = match existing {
-                Some(ptr) => ptr,
+                Some(ptr) => {
+                    self.world.hits.set(self.world.hits.get() + 1);
+                    ptr
+                }
                 None => {
                     match node.expand(&mut self.state, i, j, self.path.len() == 1, rng, children) {
                         Some(ptr) => ptr,
@@ -218,20 +501,17 @@ impl<'a> Walk<'a> {
                     }
                 }
             };
-            // SAFETY: the child is inside a branch's Arc<[Node]>. World owns
-            // every branch until all borrowing walks finish, and never removes
-            // or replaces one. The root is likewise owned by World.
+            // SAFETY: every branch is owned for the lifetime of World. No
+            // entries are removed or replaced while walks borrow the world.
             let child = unsafe { &*child };
-            let opts = node.options.get().unwrap();
-            opts.s1[i].add_virtual_loss();
-            opts.s2[j].add_virtual_loss();
-            child.virtual_losses.fetch_add(1, Ordering::AcqRel);
-            self.path.push(PathStep {
+            let step = Step {
                 parent: node,
-                child,
-                s1_index: i,
-                s2_index: j,
-            });
+                binding,
+                i,
+                j,
+            };
+            step.reserve();
+            self.path.push(step);
             let ins = &child.instructions;
             self.trace.advance(
                 &self.state,
@@ -242,31 +522,24 @@ impl<'a> Walk<'a> {
             self.state.apply_instructions(&ins.instruction_list);
             self.trace.faints(&self.state, &ins.instruction_list);
             self.node = child;
-            if existing.is_none() {
+            fresh = existing.is_none();
+            if fresh && !self.world.shared {
                 return self.value(batch);
             }
         }
     }
 
-    pub fn finish(mut self, score: f32) -> usize {
-        Node::backpropagate(&self.path, self.node, score, &mut self.state);
-        self.path.clear();
-        self.node.depth as usize
-    }
-}
-
-impl Drop for Walk<'_> {
-    fn drop(&mut self) {
-        // A deadline can interrupt an iteration after ranking, before rollout.
-        // Release its reservations without adding any visits or rewards.
-        for step in self.path.iter().rev() {
-            // SAFETY: as in advance, the borrowed World still owns the path.
-            let (parent, child) = unsafe { (&*step.parent, &*step.child) };
-            let options = parent.options.get().unwrap();
-            options.s1[step.s1_index].remove_virtual_loss();
-            options.s2[step.s2_index].remove_virtual_loss();
-            child.virtual_losses.fetch_sub(1, Ordering::AcqRel);
+    pub fn finish(self, score: f32) -> usize {
+        self.node.times_visited.fetch_add(1, Ordering::Relaxed);
+        if let Some(binding) = self.world.bindings.borrow().get(&self.node.as_key()) {
+            if let Some(d) = &binding.public {
+                d.visits.set(d.visits.get() + 1);
+            }
         }
+        for step in self.path.iter().rev() {
+            step.backup(score);
+        }
+        self.node.depth as usize
     }
 }
 
@@ -281,6 +554,63 @@ mod tests {
             [0; 2],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn hidden_stats_do_not_split_public_decisions() {
+        let world = fixture();
+        let mut state = world.start.clone();
+        let key = |s: &State, action| {
+            let mut view = Batch::default();
+            let b = world.adapter.project(s, &world.trace, 1).unwrap();
+            world.adapter.encode(&b, 0, &mut view);
+            Observation::new(action, &view, &[])
+        };
+        let before = key(&state, 1);
+        state.sides[1].pokemon.pkmn[0].speed += 10;
+        state.sides[1].pokemon.pkmn[2].attack += 20;
+        assert!(before == key(&state, 1));
+        assert!(before != key(&state, 2));
+        state.sides[0].pokemon.pkmn[0].hp -= 1;
+        assert!(before != key(&state, 1));
+    }
+
+    #[test]
+    fn cancellation_releases_all_512_reservations() {
+        let mut worlds = [fixture(), fixture()];
+        World::connect(&mut worlds).unwrap();
+        let w = &worlds[0];
+        let binding = w.bindings.borrow()[&w.root.as_key()].clone();
+        let public = binding.public.as_ref().unwrap();
+        let arm = &public.arms.get().unwrap()[0];
+        let pending: Vec<_> = (0..512)
+            .map(|_| {
+                let step = Step {
+                    parent: &w.root,
+                    binding: binding.clone(),
+                    i: 0,
+                    j: 0,
+                };
+                step.reserve();
+                step
+            })
+            .collect();
+        assert_eq!(binding.pending.get(), 512);
+        assert_eq!(public.pending.get(), 512);
+        assert_eq!(
+            arm.visits.load(Ordering::Relaxed),
+            512 * VIRTUAL_LOSS_VISITS
+        );
+        drop(pending);
+        assert_eq!(binding.pending.get(), 0);
+        assert_eq!(public.pending.get(), 0);
+        assert_eq!(arm.visits.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            w.root.options.get().unwrap().s2[0]
+                .visits
+                .load(Ordering::Relaxed),
+            0
+        );
     }
 
     #[test]
@@ -314,6 +644,9 @@ mod tests {
                         let opts =
                             SharedNodeOptions::from_ranked_move_options(&w.state, &mut moves);
                         assert!(w.node.options.set(Box::new(opts)).is_ok());
+                        adapted.bindings.borrow()[&w.node.as_key()]
+                            .ranking
+                            .set(None);
                         w.moves = MoveOptions::new();
                         rankings += 1;
                     }

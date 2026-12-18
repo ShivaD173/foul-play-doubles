@@ -6,7 +6,7 @@ mod shared;
 use numpy::{IntoPyArray, PyReadonlyArray1};
 use observe::Batch;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use shared::{Request, Walk, World};
 use std::time::{Duration, Instant};
 
@@ -40,10 +40,10 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
     Ok(scores.to_vec())
 }
 
-/// Round-robin simulations on independent Foul Play trees. A single model
-/// batches all determinizations, including both sides of non-root decisions.
+/// Each walk keeps its sampled team through all ranking and chance steps.
+/// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -55,6 +55,8 @@ fn search<'py>(
     seed: u64,
     turn: u16,
     seen: Option<Vec<[u8; 2]>>,
+    shared: bool,
+    schedule: Option<Vec<usize>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -63,10 +65,14 @@ fn search<'py>(
         iterations
     };
     if states.is_empty()
-        || !(states.len()..=64).contains(&batch_size)
+        || !(1..=512).contains(&batch_size)
+        || (!shared
+            && (batch_size < states.len() || (limit as usize) < states.len() || schedule.is_some()))
         || (milliseconds == 0 && iterations == 0)
         || limit > 25_000_000
-        || (limit as usize) < states.len()
+        || schedule
+            .as_ref()
+            .is_some_and(|s| s.is_empty() || s.iter().any(|&i| i >= states.len()))
         || seen.as_ref().is_some_and(|m| m.len() != states.len())
     {
         return Err(PyValueError::new_err(
@@ -84,6 +90,12 @@ fn search<'py>(
         );
     }
 
+    let combine = shared && worlds.len() > 1;
+    if combine {
+        World::connect(&mut worlds).map_err(PyValueError::new_err)?;
+    }
+    let mut order = schedule.unwrap_or_else(|| (0..worlds.len()).collect());
+    let mut sampler = StdRng::seed_from_u64(seed ^ 0xb377cce5);
     let mut rng = StdRng::seed_from_u64(seed);
     let mut active = Vec::new();
     let mut started = 0;
@@ -97,8 +109,7 @@ fn search<'py>(
         let mut target = batch_size;
         if milliseconds > 0 {
             if started == 0 {
-                // Every world needs one rollout for Foul Play's aggregation.
-                target = worlds.len();
+                target = worlds.len().min(batch_size);
             } else {
                 let left = budget.saturating_sub(start.elapsed());
                 if left <= estimate {
@@ -111,7 +122,11 @@ fn search<'py>(
         }
         active.truncate(target);
         while active.len() < target && started < limit {
-            active.push(Walk::new(&worlds[started as usize % worlds.len()]));
+            let slot = started as usize % order.len();
+            if combine && slot == 0 {
+                order.shuffle(&mut sampler);
+            }
+            active.push(Walk::new(&worlds[order[slot]]));
             started += 1;
         }
         let mut batch = Batch::default();
@@ -150,11 +165,35 @@ fn search<'py>(
         py.check_signals()?;
     }
     drop(active);
-    let results = worlds.iter().map(World::result).collect::<Vec<_>>();
+    let results = if combine {
+        vec![World::combined(&worlds)]
+    } else {
+        worlds.iter().map(World::result).collect::<Vec<_>>()
+    };
     let visits = depths.iter().sum::<u32>();
     debug_assert_eq!(visits, results.iter().map(|r| r.0).sum::<u32>());
     let result = PyDict::new(py);
     result.set_item("worlds", results)?;
+    result.set_item(
+        "sample_visits",
+        worlds.iter().map(World::visits).collect::<Vec<_>>(),
+    )?;
+    result.set_item(
+        "transition_hits",
+        worlds.iter().map(|w| w.hits.get()).sum::<usize>(),
+    )?;
+    result.set_item(
+        "transition_misses",
+        worlds.iter().map(World::transitions).sum::<usize>(),
+    )?;
+    result.set_item(
+        "shared_decision_reuses",
+        worlds.iter().map(|w| w.merges.get()).sum::<usize>(),
+    )?;
+    result.set_item(
+        "coalesced_rankings",
+        worlds.iter().map(|w| w.coalesced.get()).sum::<usize>(),
+    )?;
     result.set_item("simulations", visits)?;
     result.set_item("depth_counts", depths)?;
     result.set_item(
