@@ -57,7 +57,11 @@ For neural turn decisions the four sampled trees share one soft time budget and 
 
 [The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, expands with its own reversible battle instructions and backpropagates. All root options are eligible. There is no neural root ranking or root evaluation. Below the root, the engine opens `min(legal_count, 64, ceil(sqrt(max(1, visits))))` pairs per side. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 
-The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. It caches predictions within one decision and defers opponent ranking until selection needs it. The serialized state lacks a complete event log. History starts empty and captures switches, last-move changes and faints during search. Repeated identical moves and exact targets can be missing. Unknown or unsupported model IDs can prevent encoding. The [existing mechanics limitations](known-issues.md) apply.
+The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. At a new leaf it caches the value and the inputs to the policy heads. It generates and scores legal pairs for both sides only when selection needs them on a revisit. Each ranking uses the current legal pairs, including their order and Mega flags. The per-decision cache clears after 4,096 observations. At width 512 its FP32 policy tensors take about 44 KiB per observation, or 176 MiB for 4,096 entries, plus observation keys and bookkeeping.
+
+All transformer layers attend to the full history. After the final attention step, the feed-forward layer runs only on the field and Pokémon tokens used by the value and policy heads.
+
+The serialized state lacks a complete event log. History starts empty and captures switches, last-move changes and faints during search. Repeated identical moves and exact targets can be missing. Unknown or unsupported model IDs can prevent encoding. The [existing mechanics limitations](known-issues.md) apply.
 
 ```sh
 python -m pip install pytest==8.3.3
@@ -65,15 +69,19 @@ python -m pytest -q tests
 cargo test --release --locked --manifest-path neural/Cargo.toml
 ```
 
-The Rust parity test feeds the upstream heuristic scores through the adapter one iteration at a time and checks both sides' complete root results against the unmodified engine. Python tests exercise the client path, sampled teams and optional release checkpoint. The tests do not require a Showdown login.
+The Rust parity test feeds the upstream heuristic scores through the adapter one iteration at a time and checks both sides' complete root results against the unmodified engine. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.
 
 ## Timing check
 
-On an AMD EPYC 9V74 with four CPU threads, PyTorch 2.14 CPU, a batch limit of 32 and one synthetic opening state, three warmed five-second runs gave the following results. Each mode had a 40-iteration warmup. This measures the search on one state, excluding model loading. Live turns divide the same budget across all four samples.
+We compared commit `a5fc4fe` with deferred ranking and the shortened final feed-forward pass on an AMD EPYC 9V74. Both builds used the same checkpoint, BF16 encoder, FP32 heads, PyTorch 2.14 CPU, four threads and a batch limit of 32. We warmed each build for 64 iterations, then alternated the order of the builds across three five-second searches. Timings exclude model loading and team sampling.
 
-| Transformer | Iterations for seeds 0, 1, 2 | Median iterations | Median of mean depths | Maximum depth |
-|---|---|---:|---:|---:|
-| BF16 | 2015, 1926, 1911 | 1926 | 1.27 | 4 |
-| FP32 | 1168, 1150, 1140 | 1150 | 1.18 | 4 |
+| Position | Build | Iterations for seeds 0, 1, 2 | Median iterations | Median of mean depths | Maximum depth |
+|---|---|---|---:|---:|---:|
+| Synthetic opening | Previous | 2050, 2251, 2066 | 2066 | 1.29 | 4 |
+| Synthetic opening | Optimized | 2329, 2435, 2421 | 2421 | 1.32 | 4 |
+| Four team samples | Previous | 3136, 3175, 3179 | 3175 | 1.14 | 3 |
+| Four team samples | Optimized | 3514, 3510, 3637 | 3514 | 1.16 | 3 |
 
-Only four BF16 paths reached depth four across the three searches. The throughput difference does not establish a win-rate advantage.
+The second position uses the open-team-sheet fixture in `tests/test_open_team_sheets.py` with four opponent samples prepared once with Python seed 62. Its counts are totals over four independent trees sharing one time budget. The two positions have different legal moves and cache hit rates. Compare builds within each position. Most simulations still reach only one completed turn. Additional simulations alone do not establish a win-rate gain.
+
+With a fixed budget of 1,024 iterations per position and seed 42, both builds returned identical root scores and visit counts on both sides. All leaf values matched. Across 26,294 joint probabilities the largest absolute difference was 6.11 × 10⁻⁷. All 595 rankings were unchanged. These checks cover the two fixtures above.

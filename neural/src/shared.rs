@@ -167,14 +167,8 @@ impl<'a> Walk<'a> {
             .adapter
             .project(&self.state, &self.trace, self.node.depth)?;
         self.world.adapter.encode(&b, 0, batch);
-        // Cache our ranking in the same forward as the value. The opposite
-        // perspective is only needed if selection returns through this node.
-        if self.node.depth < MCTS_MAX_DEPTH && self.node.options.get().is_none() {
-            self.options()?;
-            if self.moves.side_one_combined_options.len() > 1 {
-                actions(batch, 0, &self.moves.side_one_combined_options);
-            }
-        }
+        // Most leaves are never revisited. Defer generating legal pairs and
+        // scoring both policies until selection actually enters this node.
         Ok(Request::Value(row))
     }
 
@@ -345,10 +339,18 @@ mod tests {
         let before = world.result();
         let mut rng = StdRng::seed_from_u64(21);
         let mut w = Walk::new(&world);
+        let mut batch = Batch::default();
         assert!(matches!(
-            w.advance(&mut rng, &mut Batch::default()).unwrap(),
+            w.advance(&mut rng, &mut batch).unwrap(),
             Request::Value(_)
         ));
+        assert!(batch.actions.is_empty());
+        assert!(w.node.options.get().is_none());
+        assert!(matches!(
+            w.advance(&mut rng, &mut batch).unwrap(),
+            Request::Rank(_)
+        ));
+        assert!(!batch.actions.is_empty());
         let first = *w.moves.side_one_combined_options.last().unwrap();
         let second = *w.moves.side_two_combined_options.last().unwrap();
         let n = w.moves.side_one_combined_options.len() + w.moves.side_two_combined_options.len();

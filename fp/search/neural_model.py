@@ -1,6 +1,6 @@
 """The only model interface: conditional joint priors and side-one values."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import numpy as np
 import torch
 import vgc_engine as ve
@@ -81,32 +81,31 @@ def joint_probabilities(net, st, choices):
     return pa[torch.as_tensor(inverse, device=dev)] * pb
 
 
-def _canonical_actions(features, choices):
-    # Mirror canonical.flips on the CPU to avoid a GPU synchronization for masks.
-    active = features[:, :, 2:4] > 0.5
+class SearchEncoder(torch.nn.Module):
+    """Inference for PolicyNet's pre-norm transformer with FP32 output heads."""
 
-    def flip(half):
-        idx = np.where(half, np.arange(6)[None, :, None], 6).min(axis=1)
-        return idx[:, 1] < idx[:, 0]
-
-    rows = choices[:, 0]
-    commands = relabel_actions_np(
-        choices[:, 1:].reshape(-1, 2, 2),
-        flip(active[:, :6])[rows],
-        flip(active[:, 6:])[rows],
-    )
-    return np.column_stack((rows, commands.reshape(-1, 4)))
-
-
-class BF16Encoder(torch.nn.Module):
-    """Only transform encoder weights and activations. Keep heads in FP32."""
-
-    def __init__(self, encoder):
+    def __init__(self, encoder, precision):
         super().__init__()
-        self.encoder = encoder.bfloat16()
+        if encoder.norm is not None or not encoder.layers[-1].norm_first:
+            raise ValueError("expected PolicyNet's pre-norm encoder")
+        self.layers = encoder.layers[:-1]
+        self.last = encoder.layers[-1]
+        self.dtype = torch.bfloat16 if precision == "bf16" else torch.float32
+        self.to(dtype=self.dtype)
 
     def forward(self, x):
-        return self.encoder(x.bfloat16()).float()
+        x = x.to(self.dtype)
+        for layer in self.layers:
+            x = layer(x)
+        # Every token still attends to the complete history. After the last
+        # attention, only the field and roster tokens feed the model heads.
+        keep = 1 + ve.MON_TOKENS
+        layer = self.last
+        z = layer.norm1(x)
+        attended = layer.self_attn(z, z, z, need_weights=False)[0]
+        x = x[:, :keep] + attended[:, :keep]
+        ff = layer.linear2(layer.activation(layer.linear1(layer.norm2(x))))
+        return (x + ff).float()
 
 
 class Evaluator:
@@ -121,77 +120,82 @@ class Evaluator:
         net = bare(self.policy)
         if net.needs_calc or not hasattr(net, "condition"):
             raise ValueError("requires a conditional policy without computed inputs")
-        if precision == "bf16":
-            net.encoder = BF16Encoder(net.encoder).eval()
+        net.encoder = SearchEncoder(net.encoder, precision).eval()
         self.bring = torch.arange(4)[None, :]
 
-    @torch.inference_mode()
-    def __call__(self, field, ids, features, history, actions, players):
-        arrays = (
-            field.reshape(-1, ve.FIELD_FEATURES),
-            ids.reshape(-1, ve.MON_TOKENS, ve.MON_IDS),
-            features.reshape(-1, ve.MON_TOKENS, ve.MON_FEATURES),
-            history.reshape(-1, ve.HISTORY_LEN, ve.EVENT_FIELDS),
+    def encode(self, field, ids, features, history):
+        inputs = [torch.from_numpy(x) for x in (field, ids, features, history)]
+        fr = Framed(self.policy, (*inputs, self.bring.expand(len(field), -1)))
+        st = fr.net.encode(*fr.inputs)
+        # Retain only the inputs to the two policy heads. The full encoded
+        # state also contains training outputs and references to larger tensors.
+        return zip(
+            st.value.numpy(),
+            st.ctx,
+            st.move_h,
+            st.tgt_h,
+            st.bench_h,
+            fr.own.numpy(),
+            fr.foe.numpy(),
         )
-        choices = actions.reshape(-1, 5)
-        tensors = [torch.from_numpy(x) for x in arrays]
-        fr = Framed(self.policy, (*tensors, self.bring.expand(len(players), -1)))
-        if not len(choices):
-            return fr.net.values(*fr.inputs).float().contiguous().numpy()
-        if fr.on:
-            choices = _canonical_actions(arrays[2], choices)
-        state = fr.net.encode(*fr.inputs)
-        priors = joint_probabilities(
-            fr.net, state, choices.astype(np.int64, copy=False)
-        )
-        return torch.cat((state.value, priors)).float().contiguous().numpy()
+
+    def __call__(self, *args):
+        return InferenceCache(self)(*args)
+
+
+@dataclass
+class PolicyInputs:
+    ctx: torch.Tensor
+    move_h: torch.Tensor
+    tgt_h: torch.Tensor
+    bench_h: torch.Tensor
+    calc_mt: None = None
 
 
 class InferenceCache:
-    """Exact, per-decision cache including the full observation and ordered legal mask."""
+    """Cache encoded observations for one decision. Rescore the exact mask on demand."""
 
-    def __init__(self, evaluate):
-        self.evaluate = evaluate
+    def __init__(self, model):
+        self.model = model
         self.entries = {}
         self.hits = 0
 
+    @torch.inference_mode()
     def __call__(self, field, ids, features, history, actions, players):
         n = len(players)
-        arrays = [a.reshape(n, -1) for a in (field, ids, features, history)]
-        choices = actions.reshape(-1, 5)
-        ends = np.r_[0, np.bincount(choices[:, 0], minlength=n).cumsum()]
-        keys, missing = [], {}
-        for i in range(n):
-            key = (
-                players[i],
-                *(a[i].tobytes() for a in arrays),
-                choices[ends[i] : ends[i + 1], 1:].tobytes(),
-            )
-            keys.append(key)
+        arrays = (
+            field.reshape(n, ve.FIELD_FEATURES),
+            ids.reshape(n, ve.MON_TOKENS, ve.MON_IDS),
+            features.reshape(n, ve.MON_TOKENS, ve.MON_FEATURES),
+            history.reshape(n, ve.HISTORY_LEN, ve.EVENT_FIELDS),
+        )
+        keys = [(p, *(a[i].tobytes() for a in arrays)) for i, p in enumerate(players)]
+        missing = {}
+        for i, key in enumerate(keys):
             if key not in self.entries:
                 missing.setdefault(key, i)
         self.hits += n - len(missing)
         if missing:
-            indices = list(missing.values())
-            if len(missing) == n:
-                result = self.evaluate(field, ids, features, history, actions, players)
-            else:
-                blocks = []
-                for j, i in enumerate(indices):
-                    block = choices[ends[i] : ends[i + 1]].copy()
-                    block[:, 0] = j
-                    blocks.append(block)
-                result = self.evaluate(
-                    *(a[indices] for a in arrays),
-                    np.concatenate(blocks),
-                    players[indices],
-                )
-            offset = len(indices)
-            for j, (key, i) in enumerate(missing.items()):
-                end = offset + ends[i + 1] - ends[i]
-                self.entries[key] = (result[j], result[offset:end].copy())
-                offset = end
-        values, priors = zip(*(self.entries[k] for k in keys))
+            if len(missing) < n:
+                indices = list(missing.values())
+                arrays = [a[indices] for a in arrays]
+            self.entries.update(zip(missing, self.model.encode(*arrays)))
+        found = [self.entries[k] for k in keys]
+        # Tensor views retain their batches. Evict in groups to free storage.
         if len(self.entries) > 4096:
             self.entries.clear()
-        return np.concatenate((np.asarray(values), *priors))
+        values = np.asarray([row[0] for row in found])
+        if not len(actions):
+            return values
+        choices = actions.reshape(-1, 5).astype(np.int64)
+        rows, inverse = np.unique(choices[:, 0], return_inverse=True)
+        choices[:, 0] = inverse
+        _, ctx, move, target, bench, own, foe = zip(*(found[i] for i in rows))
+        state = PolicyInputs(*(torch.stack(t) for t in (ctx, move, target, bench)))
+        if any(own) or any(foe):
+            commands = choices[:, 1:].reshape(-1, 2, 2)
+            commands[:] = relabel_actions_np(
+                commands, np.asarray(own)[inverse], np.asarray(foe)[inverse]
+            )
+        priors = joint_probabilities(bare(self.model.policy), state, choices)
+        return np.concatenate((values, priors.numpy()))

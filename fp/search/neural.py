@@ -32,11 +32,12 @@ def load_model(checkpoint, precision, threads):
 
 def search(states, model, **budget):
     import fp_neural
-    from fp.search.neural_model import InferenceCache
+    from fp.search.neural_model import Evaluator, InferenceCache
 
-    cache = InferenceCache(model)
-    result = fp_neural.search(states, cache, **budget)
-    result["inference_hits"] = cache.hits
+    # Plain prediction callbacks do not expose the model's intermediate tensors.
+    cache = InferenceCache(model) if isinstance(model, Evaluator) else None
+    result = fp_neural.search(states, cache or model, **budget)
+    result["inference_hits"] = cache.hits if cache is not None else 0
     result["worlds"] = [
         MctsResult(
             [MctsSideResult(*row) for row in ours],

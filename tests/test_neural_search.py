@@ -1,6 +1,8 @@
 """Optional integration tests with the Mega extension and real Foul Play states."""
 
+import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -118,7 +120,82 @@ def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatc
         assert choice in {arm.move_choice for arm in result.side_one}
         for side in (result.side_one, result.side_two):
             assert sum(arm.visits for arm in side) == result.total_visits
-    for slot, action in zip((battle.user.slot_a, battle.user.slot_b), choice):
-        assert format_decision(battle, slot, action).startswith(
-            ("move ", "switch ", "pass")
+    commands = [
+        format_decision(battle, slot, action)
+        for slot, action in zip((battle.user.slot_a, battle.user.slot_b), choice)
+    ]
+    assert all(cmd.startswith(("move ", "switch ", "pass")) for cmd in commands)
+    if sim := os.environ.get("SHOWDOWN_SIM"):
+        subprocess.run(
+            [
+                "node",
+                Path(__file__).with_name("ots_reference.cjs"),
+                sim,
+                ", ".join(commands),
+            ],
+            check=True,
+            timeout=20,
         )
+
+
+@pytest.mark.parametrize("precision", ["fp32", "bf16"])
+def test_search_encoder_matches_full_history(precision):
+    pytest.importorskip("vgc_trainer")
+    ve = pytest.importorskip("vgc_engine")
+    torch = pytest.importorskip("torch")
+    from fp.search.neural_model import SearchEncoder
+
+    layer = torch.nn.TransformerEncoderLayer(
+        32, 4, 128, dropout=0, batch_first=True, norm_first=True
+    )
+    full = torch.nn.TransformerEncoder(layer, 2, enable_nested_tensor=False).eval()
+    fast = SearchEncoder(full, precision).eval()
+    x = torch.randn(3, 1 + ve.MON_TOKENS + ve.HISTORY_LEN, 32)
+    with torch.inference_mode():
+        expected = full(x.to(fast.dtype))[:, : 1 + ve.MON_TOKENS].float()
+        torch.testing.assert_close(fast(x), expected)
+
+
+def test_cached_leaf_rescores_legal_pairs_on_revisit(native):
+    pytest.importorskip("vgc_trainer")
+    pytest.importorskip("vgc_engine")
+    torch = pytest.importorskip("torch")
+    import numpy as np
+    from fp.search.neural_model import Evaluator, InferenceCache
+
+    path = ROOT.parent / "openVGCengine/models/ckpt_75000.pt"
+    if not path.exists():
+        pytest.skip("release checkpoint not installed")
+    batches = []
+
+    def record(*args):
+        batches.append(args)
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    native.search([OPENING, OPENING], record, milliseconds=0, iterations=2)
+    field, ids, features, history, empty, players = batches[0]
+    assert len(players) == 2 and not len(empty)
+    original_threads = torch.get_num_threads()
+    try:
+        model = Evaluator(path, threads=2)
+        cache = InferenceCache(model)
+        values = cache(*batches[0])
+        # Only row 1 needs a policy. Include a conditional Mega decision
+        # and a switch, then revisit with a different order and mask.
+        pairs = np.array(
+            [[1, 0, 0, 1, 0], [1, 0, 1, 1, 0], [1, 0, 0, 18, 0], [1, 4, 0, 1, 0]],
+            dtype=np.int32,
+        )
+
+        def rank(options):
+            result = cache(field, ids, features, history, options, players)
+            np.testing.assert_array_equal(result[:2], values)
+            assert result[2:].sum() == pytest.approx(1.0)
+            return result[2:]
+
+        probs = rank(pairs)
+        np.testing.assert_allclose(rank(pairs[::-1]), probs[::-1])
+        np.testing.assert_array_equal(rank(pairs[:1]), [1.0])
+        assert cache.hits >= 6
+    finally:
+        torch.set_num_threads(original_threads)

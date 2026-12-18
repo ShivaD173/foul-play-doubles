@@ -14,4 +14,10 @@ b.setPlayer('p2', {name: 'Opponent', team});
 b.showOpenTeamSheets();
 const line = b.log.find(line => line.startsWith('|showteam|p2|'));
 if (!line) throw Error('Missing reference open sheet');
+if (process.argv[3]) {
+  if (!b.choose('p1', 'team 1234') || !b.choose('p2', 'team 1234') || b.turn !== 1) {
+    throw Error('Could not start the reference battle');
+  }
+  if (!b.choose('p1', process.argv[3])) throw Error(b.p1.choice.error);
+}
 console.log(JSON.stringify({line, expected: team}));
