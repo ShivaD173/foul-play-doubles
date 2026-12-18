@@ -46,6 +46,11 @@ async def run_foul_play():
     FoulPlayConfig.configure()
     init_logging(FoulPlayConfig.log_level, FoulPlayConfig.log_to_file)
     apply_mods(FoulPlayConfig.pokemon_format)
+    if FoulPlayConfig.neural_checkpoint:
+        # Validate the optional dependencies and load once before connecting.
+        from fp.search.neural import configured_model
+
+        configured_model()
 
     original_pokedex = deepcopy(pokedex)
     original_move_json = deepcopy(all_move_json)

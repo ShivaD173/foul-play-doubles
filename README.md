@@ -11,3 +11,9 @@ to use its patched Mega Evolution build instead of the pinned PyPI package.
 
 See [search performance](docs/performance.md) for worker reuse, benchmarks,
 and the engine rebuild command for the MCTS optimizations.
+
+## Neural move ranking and leaf values
+
+For an optional Champions Reg M-C build with the Foul Play shared-tree search
+and openVGCengine predictions, see [setup and usage](docs/neural-search.md).
+Without `--neural-checkpoint`, the bot keeps its existing search.

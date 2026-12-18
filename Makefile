@@ -22,3 +22,10 @@ poke_engine:
 # This assumes that the pmariglia/poke-engine repository is in the same directory as foul-play
 poke_engine_local:
 	pip uninstall -y poke-engine-doubles && pip install -v --force-reinstall --no-cache-dir ../poke-engine-doubles/poke-engine-py --config-settings="build-args=--features poke-engine/$(GEN) --no-default-features"
+
+# Optional Champions build. See docs/neural-search.md for the sibling revisions.
+.PHONY: neural
+neural:
+	cd ../poke-engine-doubles/poke-engine-py && maturin develop --release --locked --no-default-features --features poke-engine/mega
+	cd ../openVGCengine/crates/engine-py && maturin develop --release --locked
+	cd neural && maturin develop --release --locked

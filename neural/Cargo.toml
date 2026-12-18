@@ -1,0 +1,30 @@
+[package]
+name = "fp-neural"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+engine-core = { path = "../../openVGCengine/crates/engine-core" }
+engine-data = { path = "../../openVGCengine/crates/engine-data" }
+poke-engine = { path = "../../poke-engine-doubles", features = ["mega"] }
+dashmap = "6.1"
+mimalloc = { version = "0.1", default-features = false }
+rand = "0.9"
+engine-obs = { path = "../../openVGCengine/crates/engine-obs" }
+pyo3 = { version = "0.29", features = ["abi3-py310"] }
+numpy = "0.29"
+
+[lib]
+name = "fp_neural"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+mcts_stats = []
+extension-module = ["pyo3/extension-module"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

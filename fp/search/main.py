@@ -220,6 +220,19 @@ def find_best_move(battle):
     search_time_per_battle = FoulPlayConfig.search_time_ms
     battles = sample_unrevealed_pkmn(battle, num_teams)
 
+    if FoulPlayConfig.neural_checkpoint:
+        from fp.search.neural import search_samples
+
+        logger.info(
+            "Neural MCTS across %s samples in %sms",
+            len(battles),
+            search_time_per_battle,
+        )
+        mcts_results = search_samples(battle, battles)
+        choice = select_move_from_mcts_results(mcts_results)
+        logger.info("Choice: %s", choice)
+        return choice
+
     num_battles = len(battles)
 
     logger.info("Searching for a move using MCTS...")

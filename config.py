@@ -71,6 +71,9 @@ class _FoulPlayConfig:
     bot_mode: BotModes
     pokemon_format: str = ""
     smogon_stats: str = None
+    neural_checkpoint: Optional[str] = None
+    neural_precision: str = "fp32"
+    neural_threads: int = 4
     search_time_ms: int
     parallelism: int
     run_count: int
@@ -159,7 +162,23 @@ class _FoulPlayConfig:
             help="When enabled, DEBUG logs will be written to a file in the logs/ directory",
         )
 
+        parser.add_argument(
+            "--neural-checkpoint",
+            help="Use openVGCengine priors and values in Champions post-preview MCTS",
+        )
+        parser.add_argument(
+            "--neural-precision", choices=("fp32", "bf16"), default="fp32"
+        )
+        parser.add_argument("--neural-threads", type=int, default=4)
         args = parser.parse_args()
+        if args.neural_checkpoint:
+            if not args.pokemon_format.startswith("gen9championsvgc2026regmc"):
+                parser.error("neural search currently supports Champions Reg M-C")
+            if args.neural_threads < 1 or args.search_time_ms < 1:
+                parser.error("neural threads and search time must be positive")
+        self.neural_checkpoint = args.neural_checkpoint
+        self.neural_precision = args.neural_precision
+        self.neural_threads = args.neural_threads
         self.websocket_uri = args.websocket_uri
         self.username = args.ps_username
         self.password = args.ps_password

@@ -1,0 +1,185 @@
+mod observe;
+use poke_engine::{engine, heuristics, instruction, mcts, state};
+#[allow(dead_code)]
+mod shared;
+
+use numpy::{IntoPyArray, PyReadonlyArray1};
+use observe::Batch;
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use rand::{rngs::StdRng, SeedableRng};
+use shared::{Request, Walk, World};
+use std::time::{Duration, Instant};
+
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<f32>> {
+    let rows = b.players.len();
+    if rows == 0 {
+        return Ok(Vec::new());
+    }
+    let count = rows + b.actions.len() / 5;
+    let output = evaluate.call1((
+        b.field.into_pyarray(py),
+        b.ids.into_pyarray(py),
+        b.features.into_pyarray(py),
+        b.history.into_pyarray(py),
+        b.actions.into_pyarray(py),
+        b.players.into_pyarray(py),
+    ))?;
+    let output = output.extract::<PyReadonlyArray1<f32>>()?;
+    let scores = output.as_slice()?;
+    if scores.len() != count
+        || !scores.iter().all(|x| x.is_finite())
+        || scores[rows..].iter().any(|x| *x < 0.)
+    {
+        return Err(PyValueError::new_err(
+            "expected finite values and nonnegative probabilities",
+        ));
+    }
+    Ok(scores.to_vec())
+}
+
+/// Round-robin simulations on independent Foul Play trees. A single model
+/// batches all determinizations, including both sides of non-root decisions.
+#[pyfunction]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None))]
+#[allow(clippy::too_many_arguments)]
+fn search<'py>(
+    py: Python<'py>,
+    states: Vec<String>,
+    evaluate: &Bound<'py, PyAny>,
+    milliseconds: u64,
+    iterations: u32,
+    batch_size: usize,
+    seed: u64,
+    turn: u16,
+    seen: Option<Vec<[u8; 2]>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let start = Instant::now();
+    let limit = if iterations == 0 {
+        25_000_000
+    } else {
+        iterations
+    };
+    if states.is_empty()
+        || !(states.len()..=64).contains(&batch_size)
+        || (milliseconds == 0 && iterations == 0)
+        || limit > 25_000_000
+        || (limit as usize) < states.len()
+        || seen.as_ref().is_some_and(|m| m.len() != states.len())
+    {
+        return Err(PyValueError::new_err(
+            "invalid samples, batch size, masks or budget",
+        ));
+    }
+    let budget = Duration::from_millis(milliseconds - (milliseconds / 20).min(20));
+    let mut worlds = Vec::new();
+    for (i, s) in states.iter().enumerate() {
+        let state = std::panic::catch_unwind(|| state::State::deserialize(s.trim()))
+            .map_err(|_| PyValueError::new_err("invalid Foul Play state"))?;
+        worlds.push(
+            World::new(state, turn, seen.as_ref().map_or([0, 0], |v| v[i]))
+                .map_err(PyValueError::new_err)?,
+        );
+    }
+
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut active = Vec::new();
+    let mut started = 0;
+    let mut depths = [0u32; 7];
+    let mut batches = 0;
+    let mut rows = 0;
+    let mut estimate = Duration::ZERO;
+    let mut inference = Duration::ZERO;
+    while started < limit || !active.is_empty() {
+        let before = Instant::now();
+        let mut target = batch_size;
+        if milliseconds > 0 {
+            if started == 0 {
+                // Every world needs one rollout for Foul Play's aggregation.
+                target = worlds.len();
+            } else {
+                let left = budget.saturating_sub(start.elapsed());
+                if left <= estimate {
+                    break;
+                }
+                if !estimate.is_zero() {
+                    target = target.min((left.as_secs_f64() / estimate.as_secs_f64()) as usize);
+                }
+            }
+        }
+        active.truncate(target);
+        while active.len() < target && started < limit {
+            active.push(Walk::new(&worlds[started as usize % worlds.len()]));
+            started += 1;
+        }
+        let mut batch = Batch::default();
+        let count = active.len() as u32;
+        let mut pending = Vec::with_capacity(active.len());
+        for mut walk in active.drain(..) {
+            let req = walk
+                .advance(&mut rng, &mut batch)
+                .map_err(PyValueError::new_err)?;
+            pending.push((walk, req));
+        }
+        let n = batch.players.len();
+        let now = Instant::now();
+        let scores = infer(py, evaluate, batch)?;
+        inference += now.elapsed();
+        batches += usize::from(n > 0);
+        rows += n;
+        for (mut walk, req) in pending {
+            let value = match req {
+                Request::Rank(offset) => {
+                    walk.install(&scores[n + offset..]);
+                    active.push(walk);
+                    continue;
+                }
+                Request::Terminal(value) => value,
+                Request::Value(i) => (scores[i].clamp(-1., 1.) + 1.) * 0.5,
+            };
+            depths[walk.finish(value)] += 1;
+        }
+        let cost = before.elapsed() / count;
+        estimate = if estimate.is_zero() {
+            cost
+        } else {
+            (estimate * 3 + cost) / 4
+        };
+        py.check_signals()?;
+    }
+    drop(active);
+    let results = worlds.iter().map(World::result).collect::<Vec<_>>();
+    let visits = depths.iter().sum::<u32>();
+    debug_assert_eq!(visits, results.iter().map(|r| r.0).sum::<u32>());
+    let result = PyDict::new(py);
+    result.set_item("worlds", results)?;
+    result.set_item("simulations", visits)?;
+    result.set_item("depth_counts", depths)?;
+    result.set_item(
+        "max_depth",
+        depths.iter().rposition(|&n| n > 0).unwrap_or(0),
+    )?;
+    result.set_item(
+        "mean_depth",
+        depths
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| i * n as usize)
+            .sum::<usize>() as f64
+            / visits.max(1) as f64,
+    )?;
+    result.set_item("batches", batches)?;
+    result.set_item("rows", rows)?;
+    result.set_item("inference_ms", inference.as_secs_f64() * 1000.)?;
+    result.set_item("elapsed_ms", start.elapsed().as_secs_f64() * 1000.)?;
+    Ok(result)
+}
+
+#[pymodule]
+fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
+    m.add_function(wrap_pyfunction!(search, m)?)?;
+    Ok(())
+}
