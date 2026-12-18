@@ -14,6 +14,9 @@ and the engine rebuild command for the MCTS optimizations.
 
 ## Neural move ranking and leaf values
 
-For an optional Champions Reg M-C build with the Foul Play shared-tree search
-and openVGCengine predictions, see [setup and usage](docs/neural-search.md).
+For the optional Champions Reg M-C build, follow the [sibling checkout and
+checkpoint instructions](docs/neural-search.md#build), then run `make setup`.
+This installs the neural dependencies from [pyproject.toml](pyproject.toml)
+and builds the three Rust extensions in `.venv`. Use `source .venv/bin/activate`
+in each new shell.
 Without `--neural-checkpoint`, the bot keeps its existing search.

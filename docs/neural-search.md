@@ -7,26 +7,25 @@ This optional integration targets Gen 9 Champions VGC 2026 Reg M-C with open tea
 
 ## Build
 
-Use Python 3.13, Rust with Cargo (tested with 1.99), Git and Make. Start in the root of this checkout. The commands below assume fresh sibling directories. For existing checkouts, verify the revisions first.
+Use Python 3.13, Rust with Cargo (tested with 1.99), Git and Make. From the Foul Play root, run the following once if the sibling repositories are already present.
+
+```sh
+make setup
+source .venv/bin/activate
+```
+
+For a fresh checkout, get these sibling repositories **before** running `make setup`. For existing checkouts, verify the revisions first.
 
 ```sh
 git clone https://github.com/ShivaD173/poke-engine-doubles.git ../poke-engine-doubles
 git -C ../poke-engine-doubles checkout --detach bd4d27c97dc41f32f0a83444cd7eb6907b366781
 git clone https://github.com/ShivaD173/openVGCengine.git ../openVGCengine
 git -C ../openVGCengine checkout --detach a9e49278984edfa49e796c4dac292ff9c6e25f6d
-
-python3.13 -m venv .venv
-source .venv/bin/activate
-python -m pip install requests==2.32.4 websockets==14.1 python-dateutil==2.8.0 numpy==2.5.2 maturin==1.15.0
-if [ "$(uname -s)" = Darwin ]; then
-  python -m pip install torch
-else
-  python -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
-fi
-make neural
 ```
 
-Use the appropriate PyTorch wheel for your OS. The build installs the Mega version of `poke_engine`, the `vgc_engine` observation/model dependency and `fp_neural`. Installing the default requirements afterwards can replace the Mega extension with the PyPI Tera build. Keep both sibling checkouts in place. Rebuild after changing native sources.
+`make setup` creates or reuses `.venv`, installs the `neural` dependency group from [pyproject.toml](../pyproject.toml) with pip 25.1 or newer, and builds the Mega version of `poke_engine`, `vgc_engine` and `fp_neural`. It uses the standard PyTorch package on macOS and the CPU wheel on Linux. It registers the sibling trainer via `foul_play_trainer.pth` in the virtual environment and verifies imports. Keep both checkouts in place. Rerun setup after moving the repositories or changing native sources.
+
+For Python dependencies alone, run `python -m pip install --group neural` in the activated environment. Installing `requirements.txt` afterwards can replace the Mega extension with the PyPI Tera build.
 
 If macOS reports `mis-aligned LINKEDIT string pool` while importing a compiled extension, activate this checkout's virtual environment and rerun `make neural`. On macOS the target disables [Rust's affected symbol stripping step](https://github.com/rust-lang/rust/issues/157750) while keeping release optimizations. It checks that Python can load all three extensions. To rebuild just `fp_neural` manually, run this from the repository root.
 
@@ -40,11 +39,10 @@ Download the [openVGCengine release models](https://github.com/HibikiDev/openVGC
 
 ## Run offline
 
-From this repository, activate the environment and add the model's Python package to the module search path in each new shell.
+From this repository, activate the environment in each new shell. Setup already added the trainer to Python's search path.
 
 ```sh
 source .venv/bin/activate
-export PYTHONPATH="$PWD/../openVGCengine/trainer${PYTHONPATH:+:$PYTHONPATH}"
 python -m fp.search.neural neural/opening.state \
   --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
   --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
