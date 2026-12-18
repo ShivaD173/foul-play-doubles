@@ -7,23 +7,47 @@ import vgc_engine as ve
 from vgc_trainer.canonical import Framed, bare, relabel_actions_np
 from vgc_trainer.model import load_policy, obs_compatible
 
+PRECISIONS = {"fp32": torch.float32, "bf16": torch.bfloat16, "fp16": torch.float16}
+
+
+def resolve_device(device, precision):
+    if device not in ("auto", "cpu", "mps") or precision not in PRECISIONS:
+        raise ValueError("unknown neural device or precision")
+    if device == "cpu":
+        return "cpu"
+    reason = None
+    if not torch.backends.mps.is_available():
+        reason = "MPS is unavailable in this PyTorch installation"
+    elif precision == "bf16" and not torch.backends.mps.is_macos_or_newer(14, 0):
+        reason = "MPS BF16 requires macOS 14 or newer"
+    if reason is None:
+        return "mps"
+    if device == "mps":
+        raise RuntimeError(f"{reason}. Use --neural-device cpu or auto.")
+    return "cpu"
+
+
+def _tensor(array, device):
+    # Enqueue each input without waiting for the preceding Metal kernels.
+    return torch.from_numpy(array).to(device=device, non_blocking=True)
+
 
 def _slot_probs(net, st, slot, logits, mega, rows, actions, flags):
     """Normalize over the exact legal choices of each (possibly conditional) row."""
     dev = logits.device
     legal = np.zeros((len(logits), ve.SLOT_ACTIONS, 2), dtype=bool)
     legal[rows, actions, flags] = True
-    mask = torch.as_tensor(legal.any(2), device=dev)
+    mask = _tensor(legal.any(2), dev)
     prob = logits.float().masked_fill(~mask, -torch.inf)
     prob = torch.softmax(prob.masked_fill(~mask.any(1, keepdim=True), 0), 1)
-    r, a = (torch.as_tensor(x, device=dev) for x in (rows, actions))
+    r, a = (_tensor(x, dev) for x in (rows, actions))
     p = prob[r, a]
     # Mega is a conditional Bernoulli, not a separate unnormalized move.
     if flags.any():
-        optional = torch.as_tensor(legal.all(2)[rows, actions], device=dev)
+        optional = _tensor(legal.all(2)[rows, actions], dev)
         chosen = replace(st, move_h=st.move_h[r])
         mg = net.gimmick_logit(chosen, slot, a, mega[r]).float().sigmoid()
-        factor = torch.where(torch.as_tensor(flags, device=dev).bool(), mg, 1 - mg)
+        factor = torch.where(_tensor(flags, dev).bool(), mg, 1 - mg)
         p = torch.where(optional, p * factor, p)
     return p
 
@@ -60,7 +84,7 @@ def joint_probabilities(net, st, choices):
     logits, mega = net.slot_logits(st, 0)
     pa = _slot_probs(net, st, 0, logits, mega, src, a[first], ma[first])
     dev = logits.device
-    idx = torch.as_tensor(src, device=dev)
+    idx = _tensor(src, dev)
     expanded = replace(
         st,
         **{
@@ -70,15 +94,15 @@ def joint_probabilities(net, st, choices):
     )
     cond = net.condition(
         expanded,
-        torch.as_tensor(a[first], device=dev),
-        torch.as_tensor(ma[first], device=dev),
+        _tensor(a[first], dev),
+        _tensor(ma[first], dev),
     )
     if dev.type == "cpu" and len(first) > 8:
         logits, mega = _conditional_logits(net, expanded, cond, inverse, b)
     else:
         logits, mega = net.slot_logits(expanded, 1, cond)
     pb = _slot_probs(net, expanded, 1, logits, mega, inverse, b, mb)
-    return pa[torch.as_tensor(inverse, device=dev)] * pb
+    return pa[_tensor(inverse, dev)] * pb
 
 
 class SearchEncoder(torch.nn.Module):
@@ -90,7 +114,7 @@ class SearchEncoder(torch.nn.Module):
             raise ValueError("expected PolicyNet's pre-norm encoder")
         self.layers = encoder.layers[:-1]
         self.last = encoder.layers[-1]
-        self.dtype = torch.bfloat16 if precision == "bf16" else torch.float32
+        self.dtype = PRECISIONS[precision]
         self.to(dtype=self.dtype)
 
     def forward(self, x):
@@ -109,28 +133,37 @@ class SearchEncoder(torch.nn.Module):
 
 
 class Evaluator:
-    def __init__(self, checkpoint, precision="fp32", threads=4):
-        if precision not in ("fp32", "bf16") or threads < 1:
-            raise ValueError("expected fp32 or bf16 and a positive thread count")
+    def __init__(self, checkpoint, precision="fp32", threads=4, device="cpu"):
+        self.device = resolve_device(device, precision)
+        self.precision = precision
+        self.batch_size = 32
+        self.batch_rates = {}
+        if threads < 1:
+            raise ValueError("expected a positive thread count")
         torch.set_num_threads(threads)
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if not obs_compatible(ck["meta"].get("obs_version"), ve.OBS_VERSION):
             raise ValueError("incompatible model observation version")
-        self.policy = load_policy(ck, torch.device("cpu")).eval()
+        self.policy = load_policy(ck, torch.device(self.device)).eval()
         net = bare(self.policy)
         if net.needs_calc or not hasattr(net, "condition"):
             raise ValueError("requires a conditional policy without computed inputs")
         net.encoder = SearchEncoder(net.encoder, precision).eval()
-        self.bring = torch.arange(4)[None, :]
+        self.bring = torch.arange(4, device=self.device)[None, :]
 
     def encode(self, field, ids, features, history):
+        # Relabel on the host alongside the engine's legal pairs. Send the
+        # entire batch through the encoder and value head in one forward.
         inputs = [torch.from_numpy(x) for x in (field, ids, features, history)]
         fr = Framed(self.policy, (*inputs, self.bring.expand(len(field), -1)))
-        st = fr.net.encode(*fr.inputs)
+        batch = fr.inputs
+        if self.device != "cpu":
+            batch = [x.to(self.device, non_blocking=True) for x in batch]
+        st = fr.net.encode(*batch)
         # Retain only the inputs to the two policy heads. The full encoded
         # state also contains training outputs and references to larger tensors.
         return zip(
-            st.value.numpy(),
+            st.value,
             st.ctx,
             st.move_h,
             st.tgt_h,
@@ -159,6 +192,9 @@ class InferenceCache:
         self.model = model
         self.entries = {}
         self.hits = 0
+        self.encoder_batches = 0
+        self.encoded_states = 0
+        self.max_encoder_batch = 0
 
     @torch.inference_mode()
     def __call__(self, field, ids, features, history, actions, players):
@@ -176,6 +212,9 @@ class InferenceCache:
                 missing.setdefault(key, i)
         self.hits += n - len(missing)
         if missing:
+            self.encoder_batches += 1
+            self.encoded_states += len(missing)
+            self.max_encoder_batch = max(self.max_encoder_batch, len(missing))
             if len(missing) < n:
                 indices = list(missing.values())
                 arrays = [a[indices] for a in arrays]
@@ -184,9 +223,11 @@ class InferenceCache:
         # Tensor views retain their batches. Evict in groups to free storage.
         if len(self.entries) > 4096:
             self.entries.clear()
-        values = np.asarray([row[0] for row in found])
+        # Cached features and values stay on the model device. Only copy
+        # the finished batch of scalar predictions back to the Rust caller.
+        values = torch.stack([row[0] for row in found])
         if not len(actions):
-            return values
+            return values.cpu().numpy()
         choices = actions.reshape(-1, 5).astype(np.int64)
         rows, inverse = np.unique(choices[:, 0], return_inverse=True)
         choices[:, 0] = inverse
@@ -198,4 +239,4 @@ class InferenceCache:
                 commands, np.asarray(own)[inverse], np.asarray(foe)[inverse]
             )
         priors = joint_probabilities(bare(self.model.policy), state, choices)
-        return np.concatenate((values, priors.numpy()))
+        return torch.cat((values, priors)).cpu().numpy()

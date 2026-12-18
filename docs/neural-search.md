@@ -18,7 +18,11 @@ git -C ../openVGCengine checkout --detach a9e49278984edfa49e796c4dac292ff9c6e25f
 python3.13 -m venv .venv
 source .venv/bin/activate
 python -m pip install requests==2.32.4 websockets==14.1 python-dateutil==2.8.0 numpy==2.5.2 maturin==1.15.0
-python -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
+if [ "$(uname -s)" = Darwin ]; then
+  python -m pip install torch
+else
+  python -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
+fi
 make neural
 ```
 
@@ -38,7 +42,26 @@ python -m fp.search.neural neural/opening.state \
   --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
 ```
 
-The fixture is a synthetic four-on-four opening. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0`. The final choice uses Foul Play's usual sampling among moves within 75% of the leading visit share.
+The fixture is a synthetic four-on-four opening. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`. The final choice uses Foul Play's usual sampling among moves within 75% of the leading visit share.
+
+## Apple Silicon and batch sizing
+
+Use a native arm64 Python environment on macOS. With the shell environment above, try this on an M1 Pro.
+
+```sh
+python -m fp.search.neural neural/opening.state \
+  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-device mps --neural-precision fp16 --neural-batch-size auto \
+  --search-time-ms 5000
+```
+
+Use the same flags with `run.py` for live battles. Foul Play groups uncached observations from the in-flight simulations into one tensor batch on Apple Metal. The transformer, FP32 value head and FP32 move scoring run on the GPU. Cached features stay on the GPU for revisits. Only the final batch of values and move probabilities comes back to Rust. Foul Play handles battle simulation, legal actions, widening and tree search on the CPU. FP16 can change predictions. Use `--neural-precision fp32` to compare.
+
+- `--neural-device cpu` is the default. `mps` requires an available MPS backend and fails early if it is missing. `auto` selects MPS when available and falls back to CPU if unavailable. Device selection checks compatibility. To compare actual speed, repeat the command with `--neural-device cpu --neural-precision fp32` and compare completed simulations and depth.
+- `--neural-batch-size auto` is the MPS default. Before connecting, the client warms up and times two 400 ms searches per candidate on the bundled opening. It tries 4, 8, 16, 32 and 64 in-flight simulations. Offline search also tries 1. The tuner chooses the smallest batch within 3% of the best measured simulations per second. Startup takes several extra seconds outside the turn budget. The result is reused for the process. Live positions and four-team sampling can have different throughput.
+- To skip tuning, set a fixed size such as `--neural-batch-size 16`. CPU defaults to 32. The allowed range is 1–64 offline and 4–64 live, where four teams each need an initial simulation. A batch limits in-flight walks. The actual number of neural inputs varies with cache hits and which sides need rankings. Larger batches delay tree updates and can change the search.
+
+The offline JSON includes `device`, `precision`, `batch_size` and, after tuning, `simulations_per_second_by_batch`. The client logs these settings at startup. Check `encoder_batches`, `mean_encoder_batch` and `max_encoder_batch` to see how many states actually ran together after cache lookups. The client logs these statistics each turn. For a reproducible comparison across precisions, pin the same batch size and iteration count.
 
 ## Use with the client
 

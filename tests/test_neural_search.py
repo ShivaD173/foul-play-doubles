@@ -1,12 +1,13 @@
 """Optional integration tests with the Mega extension and real Foul Play states."""
 
+import argparse
 import os
 from pathlib import Path
 import subprocess
 
 import pytest
 
-from config import FoulPlayConfig
+from config import FoulPlayConfig, add_neural_options
 from fp.search import main
 from fp.search.helpers import format_decision
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
@@ -20,6 +21,62 @@ OPENING = (ROOT / "neural/opening.state").read_text().strip()
 @pytest.fixture
 def native():
     return pytest.importorskip("fp_neural")
+
+
+def test_neural_options_for_live_and_offline_search():
+    for live in (False, True):
+        parser = argparse.ArgumentParser()
+        add_neural_options(parser, live=live)
+        args = [
+            "--neural-checkpoint",
+            "weights.pt",
+            "--neural-device",
+            "mps",
+            "--neural-precision",
+            "fp16",
+            "--neural-batch-size",
+        ]
+        assert parser.parse_args([*args, "auto"]).neural_batch_size == "auto"
+        assert parser.parse_args([*args, "64"]).neural_batch_size == 64
+        for invalid in ("0", "65", "bad"):
+            with pytest.raises(SystemExit):
+                parser.parse_args([*args, invalid])
+        if live:
+            with pytest.raises(SystemExit):
+                parser.parse_args([*args, "1"])
+        else:
+            assert parser.parse_args([*args, "1"]).neural_batch_size == 1
+
+
+def test_tuning_prefers_smaller_batches_when_throughput_is_close(monkeypatch):
+    from fp.search import neural
+
+    def measure(states, model, *, batch_size, milliseconds, **kwargs):
+        if not milliseconds:
+            return None  # Untimed warmup.
+        visits = {1: 101, 8: 99, 16: 100}.get(batch_size, 50)
+        return {"simulations": visits, "elapsed_ms": 400}
+
+    monkeypatch.setattr(neural, "search", measure)
+    assert neural.tune_batch_size(None, live=False)[0] == 1
+    size, rates = neural.tune_batch_size(None, live=True)
+    assert size == 8
+    assert min(rates) == 4 and rates[16] == 250
+
+
+def test_mps_selection(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("vgc_trainer")
+    pytest.importorskip("vgc_engine")
+    from fp.search.neural_model import resolve_device
+
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    assert resolve_device("auto", "fp32") == "cpu"
+    with pytest.raises(RuntimeError, match="MPS is unavailable"):
+        resolve_device("mps", "fp16")
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert resolve_device("auto", "fp16") == "mps"
+    assert resolve_device("cpu", "fp32") == "cpu"
 
 
 def test_original_mcts_stays_available(monkeypatch):
@@ -82,6 +139,7 @@ def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatc
         pytest.skip("release checkpoint not installed")
     monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", str(path))
     monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
+    monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
     monkeypatch.setattr(FoulPlayConfig, "pokemon_format", "gen9championsvgc2026regmc")
     monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
     monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 250, raising=False)
@@ -109,6 +167,7 @@ def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatc
     try:
         choice = main.find_best_move(battle)
         assert neural.configured_model() is neural.configured_model()
+        assert neural.configured_model().batch_size == 8
     finally:
         neural.load_model.cache_clear()
         torch.set_num_threads(original_threads)
@@ -138,7 +197,7 @@ def test_four_samples_use_foul_play_selection_and_legal_moves(native, monkeypatc
         )
 
 
-@pytest.mark.parametrize("precision", ["fp32", "bf16"])
+@pytest.mark.parametrize("precision", ["fp32", "bf16", "fp16"])
 def test_search_encoder_matches_full_history(precision):
     pytest.importorskip("vgc_trainer")
     ve = pytest.importorskip("vgc_engine")
@@ -156,12 +215,16 @@ def test_search_encoder_matches_full_history(precision):
         torch.testing.assert_close(fast(x), expected)
 
 
-def test_cached_leaf_rescores_legal_pairs_on_revisit(native):
+@pytest.mark.parametrize("device,precision", [("cpu", "fp32"), ("mps", "fp16")])
+def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
     pytest.importorskip("vgc_trainer")
     pytest.importorskip("vgc_engine")
     torch = pytest.importorskip("torch")
     import numpy as np
-    from fp.search.neural_model import Evaluator, InferenceCache
+    from fp.search.neural_model import Evaluator, InferenceCache, bare
+
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("Apple MPS unavailable")
 
     path = ROOT.parent / "openVGCengine/models/ckpt_75000.pt"
     if not path.exists():
@@ -177,7 +240,12 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native):
     assert len(players) == 2 and not len(empty)
     original_threads = torch.get_num_threads()
     try:
-        model = Evaluator(path, threads=2)
+        model = Evaluator(path, precision, threads=2, device=device)
+        net = bare(model.policy)
+        assert next(net.encoder.parameters()).device.type == device
+        assert next(net.value.parameters()).dtype == torch.float32
+        assert next(net.move_out.parameters()).device.type == device
+        assert next(net.value.parameters()).device.type == device
         cache = InferenceCache(model)
         values = cache(*batches[0])
         # Only row 1 needs a policy. Include a conditional Mega decision
@@ -197,5 +265,25 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native):
         np.testing.assert_allclose(rank(pairs[::-1]), probs[::-1])
         np.testing.assert_array_equal(rank(pairs[:1]), [1.0])
         assert cache.hits >= 6
+        # Measure the tensors actually reaching the encoder and policy head,
+        # independently of the number of in-flight Rust walks.
+        batches_seen = []
+        moves_seen = []
+        net.encoder.register_forward_pre_hook(
+            lambda _, args: batches_seen.append((args[0].device.type, len(args[0])))
+        )
+        net.move_out.register_forward_pre_hook(
+            lambda _, args: moves_seen.append(args[0].device.type)
+        )
+        from fp.search.neural import search
+
+        model.batch_size = 16
+        report = search([OPENING], model, milliseconds=0, iterations=64)
+        assert report["simulations"] == 64
+        assert set(moves_seen) == {device}
+        assert {d for d, _ in batches_seen} == {device}
+        assert report["encoder_batches"] == len(batches_seen)
+        assert report["max_encoder_batch"] == max(n for _, n in batches_seen) > 1
+        assert report["mean_encoder_batch"] > 1
     finally:
         torch.set_num_threads(original_threads)

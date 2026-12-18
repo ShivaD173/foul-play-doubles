@@ -62,6 +62,39 @@ class SaveReplay(Enum):
     on_loss = auto()
 
 
+def add_neural_options(parser, *, live):
+    minimum = 4 if live else 1
+
+    def batch_size(value):
+        if value == "auto":
+            return value
+        if value.isdecimal() and minimum <= int(value) <= 64:
+            return int(value)
+        raise argparse.ArgumentTypeError(f"expected auto or {minimum} to 64")
+
+    parser.add_argument(
+        "--neural-checkpoint",
+        required=not live,
+        help="Use openVGCengine priors and values in Champions post-preview MCTS",
+    )
+    parser.add_argument(
+        "--neural-device",
+        choices=("cpu", "mps", "auto"),
+        default="cpu",
+        help="Neural inference device (auto prefers available Apple MPS)",
+    )
+    parser.add_argument(
+        "--neural-precision", choices=("fp32", "fp16", "bf16"), default="fp32"
+    )
+    parser.add_argument("--neural-threads", type=int, default=4)
+    parser.add_argument(
+        "--neural-batch-size",
+        type=batch_size,
+        metavar="N|auto",
+        help=f"In-flight searches ({minimum} to 64) or auto-tune at startup. Defaults to auto on MPS and 32 on CPU.",
+    )
+
+
 class _FoulPlayConfig:
     battle_bot_module: str
     websocket_uri: str
@@ -72,6 +105,8 @@ class _FoulPlayConfig:
     pokemon_format: str = ""
     smogon_stats: str = None
     neural_checkpoint: Optional[str] = None
+    neural_device: str = "cpu"
+    neural_batch_size: int | str | None = None
     neural_precision: str = "fp32"
     neural_threads: int = 4
     search_time_ms: int
@@ -162,14 +197,7 @@ class _FoulPlayConfig:
             help="When enabled, DEBUG logs will be written to a file in the logs/ directory",
         )
 
-        parser.add_argument(
-            "--neural-checkpoint",
-            help="Use openVGCengine priors and values in Champions post-preview MCTS",
-        )
-        parser.add_argument(
-            "--neural-precision", choices=("fp32", "bf16"), default="fp32"
-        )
-        parser.add_argument("--neural-threads", type=int, default=4)
+        add_neural_options(parser, live=True)
         args = parser.parse_args()
         if args.neural_checkpoint:
             if not args.pokemon_format.startswith("gen9championsvgc2026regmc"):
@@ -177,6 +205,8 @@ class _FoulPlayConfig:
             if args.neural_threads < 1 or args.search_time_ms < 1:
                 parser.error("neural threads and search time must be positive")
         self.neural_checkpoint = args.neural_checkpoint
+        self.neural_device = args.neural_device
+        self.neural_batch_size = args.neural_batch_size
         self.neural_precision = args.neural_precision
         self.neural_threads = args.neural_threads
         self.websocket_uri = args.websocket_uri
