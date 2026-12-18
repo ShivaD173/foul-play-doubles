@@ -28,6 +28,14 @@ make neural
 
 Use the appropriate PyTorch wheel for your OS. The build installs the Mega version of `poke_engine`, the `vgc_engine` observation/model dependency and `fp_neural`. Installing the default requirements afterwards can replace the Mega extension with the PyPI Tera build. Keep both sibling checkouts in place. Rebuild after changing native sources.
 
+If macOS reports `mis-aligned LINKEDIT string pool` while importing a compiled extension, activate this checkout's virtual environment and rerun `make neural`. On macOS the target disables [Rust's affected symbol stripping step](https://github.com/rust-lang/rust/issues/157750) while keeping release optimizations. It checks that Python can load all three extensions. To rebuild just `fp_neural` manually, run this from the repository root.
+
+```sh
+source .venv/bin/activate
+(cd neural && CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none maturin develop --release --locked)
+python -c "import poke_engine, fp_neural, vgc_engine"
+```
+
 Download the [openVGCengine release models](https://github.com/HibikiDev/openVGCengine/releases) into the sibling checkout. Only `../openVGCengine/models/ckpt_75000.pt` is needed. The tested file has SHA-256 `e7bea4a0ab1affea2b4f6ea2fb1961fbfc1f9ec4a1a1981184e9f9b2538d8af1`. The model and weights stay external to this repository.
 
 ## Run offline
