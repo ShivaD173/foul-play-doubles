@@ -6,6 +6,83 @@ from data import all_move_json
 logger = logging.getLogger(__name__)
 
 
+def only_turn_action(battle):
+    """Return a forced command pair from the refreshed private battle state."""
+    slots = (battle.user.slot_a, battle.user.slot_b)
+    if any(battle.force_switch):
+        if all(battle.force_switch):
+            # Even with only one reserve, either slot can take the replacement.
+            return None
+        index = battle.force_switch.index(True)
+        revive = slots[index].active.reviving
+        if revive and not slots[1 - index].active.is_alive():
+            return None  # Revival Blessing can also target a fainted active ally.
+        choices = [
+            p
+            for p in battle.user.reserve
+            if p.name != "none" and p.is_alive() != revive
+        ]
+        if len(choices) != 1:
+            return None
+        switch = f"switch {choices[0].name}"
+        return ("No Move", switch) if index else (switch, "No Move")
+
+    menus = (battle.request_json or {}).get("active")
+    if not menus or len(menus) != 2:
+        return None
+    can_switch = any(p.is_alive() for p in battle.user.reserve)
+    pair = []
+    for i, slot in enumerate(slots):
+        mon = slot.active
+        if (
+            not mon.is_alive()
+            or "commanding" in mon.volatile_statuses
+            or "mustrecharge" in mon.volatile_statuses
+        ):
+            pair.append("No Move")
+            continue
+        menu = menus[i]
+        if can_switch and not menu.get("trapped"):
+            return None
+        if (
+            mon.can_mega_evo
+            or mon.can_terastallize
+            or mon.can_dynamax
+            or mon.can_ultra_burst
+            or menu.get("canZMove")
+        ):
+            return None
+        moves = [
+            m for m in menu["moves"] if not m.get("disabled") and m.get("pp", 1) > 0
+        ]
+        if len(moves) != 1:
+            return None
+        move = moves[0]
+        name = move["id"]
+        target = move.get("target") or all_move_json.get(name, {}).get("target")
+        if target in {"normal", "any", "adjacentFoe"}:
+            if target != "adjacentFoe" and slots[1 - i].active.is_alive():
+                return None  # The ally can also be targeted.
+            foes = [
+                label
+                for label, foe in (
+                    ("a", battle.opponent.slot_a),
+                    ("b", battle.opponent.slot_b),
+                )
+                if foe.active.is_alive()
+                and "commanding" not in foe.active.volatile_statuses
+            ]
+            if len(foes) != 1:
+                return None
+            name += f",2,{foes[0]}"
+        elif target == "adjacentAlly":
+            name += ",1,a" if i else ",1,b"
+        elif target in {None, "adjacentAllyOrSelf"}:
+            return None
+        pair.append(name)
+    return tuple(pair)
+
+
 def requested_choice(battle, slot, choice):
     # The engine uses No Move for both recharge and ordinary passes.
     if (

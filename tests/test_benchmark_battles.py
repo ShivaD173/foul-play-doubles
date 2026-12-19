@@ -10,8 +10,33 @@ import pytest
 from scripts import benchmark_battles as bench
 
 
+def test_hibiki_team_pool():
+    files = bench.team_files(bench.DEFAULT_TEAM_DIR)
+    assert len(files) == 30
+    exports = {path.read_text() for path in files}
+    assert len(exports) == 30
+    for export in exports:
+        assert export.count("Ability:") == 6
+        assert export.count("\n- ") == 24
+
+
+def test_folder_draws_are_independent_and_replayable(tmp_path):
+    for name in ("a.team", "b.txt", "README.md", ".ignored.team"):
+        (tmp_path / name).touch()
+    pool = bench.team_files(tmp_path)
+    assert pool == [tmp_path / "a.team", tmp_path / "b.txt"]
+    args = SimpleNamespace(team_dir=tmp_path, teams=pool, seed=15, pairs=40)
+    draws = list(bench.matchups(args))
+    assert len(draws) == 40
+    assert set(draws) == {(a, b) for a in pool for b in pool}
+    args.seed += 7
+    args.pairs = 1
+    assert list(bench.matchups(args)) == [draws[7]]
+
+
 def test_pairs_swap_engines_and_keep_same_matchup(monkeypatch, tmp_path, capsys):
     args = SimpleNamespace(
+        team_dir=None,
         teams=[Path("a"), Path("b"), Path("c")],
         seed=22,
         pairs=3,
@@ -50,6 +75,8 @@ def test_local_showdown_pair(tmp_path):
         [
             sys.executable,
             str(bench.ROOT / "scripts/benchmark_battles.py"),
+            "--seed",
+            "5",
             "--output",
             str(out),
             "--neural-device",
@@ -67,6 +94,8 @@ def test_local_showdown_pair(tmp_path):
         timeout=180,
     )
     first, second = map(json.loads, out.read_text().splitlines())
+    assert first["teams"] == second["teams"]
+    assert all(Path(p).parent == bench.DEFAULT_TEAM_DIR for p in first["teams"])
     assert first["preview"] == second["preview"]
     assert first["seed"] == second["seed"]
     assert first["neural_side"] == "p1" and second["neural_side"] == "p2"

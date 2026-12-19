@@ -2,6 +2,7 @@
 
 import json
 import re
+from time import monotonic
 
 import constants
 from config import FoulPlayConfig
@@ -74,6 +75,7 @@ def _restore(room, history, req):
     battle.opponent.account_name = names.get(foe)
     battle.opponent.from_packed_string(sheets[foe])
     if req.get("teamPreview"):
+        battle.preview_started_at = monotonic()
         battle.user.initialize_first_turn_user_from_json(req)
         battle.user.apply_own_team_data(packed_to_dict(sheets[player]))
         for slot in (battle.user.slot_a, battle.user.slot_b):
@@ -160,6 +162,8 @@ async def _watch(client, room):
                 pending.clear()
             elif battle.rqid == req["rqid"] and not req.get("update"):
                 continue
+            elif req.get("teamPreview"):
+                battle.preview_started_at = monotonic()
             battle.msg_list.extend(pending)
             pending.clear()
             actionable = update_battle(battle, line)

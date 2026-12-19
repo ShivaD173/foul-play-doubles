@@ -16,7 +16,9 @@ from typing import Optional
 
 
 import constants
+from config import FoulPlayConfig
 from data import all_move_json, pokedex, pikalytics
+from data.usage import fetch_usage
 from fp.battle import Pokemon, Battler, Battle, StatRange
 from fp.helpers import calculate_stats, is_champions, natures
 from fp.helpers import normalize_name
@@ -182,6 +184,7 @@ class _SmogonSets:
         self.pkmn_speed_ranges = {}
         self.pkmn_mode = "uninitialized"
         self._missing_reports = {}
+        self._usage_deadline = None
 
     @staticmethod
     def _lookup_names_for_pokemon(pkmn: Pokemon):
@@ -226,7 +229,9 @@ class _SmogonSets:
             if md and self._missing_reports.get(url, 0) > monotonic():
                 continue
             try:
-                response = requests.get(url, timeout=3 if md else None)
+                response = fetch_usage(
+                    url, timeout=3 if md else None, deadline=self._usage_deadline
+                )
                 if response.status_code == 404:
                     if md:
                         self._missing_reports[url] = monotonic() + 3600
@@ -236,7 +241,10 @@ class _SmogonSets:
                 response.raise_for_status()
                 infos = response.json()["data"]
             except (requests.RequestException, KeyError, ValueError) as exc:
-                if not md:
+                if not md and not (
+                    self._usage_deadline is not None
+                    and isinstance(exc, requests.Timeout)
+                ):
                     raise
                 logger.warning("Could not read %s: %s", url, exc)
                 return {}
@@ -378,7 +386,9 @@ class _SmogonSets:
 
         # Keep sheet-dependent weights local to this battle.
         combined = self.raw_pkmn_sets.copy()
-        ranked = pikalytics.get_md_spreads(missing.values(), SMOGON_CACHE_DIR)
+        ranked = pikalytics.get_md_spreads(
+            missing.values(), SMOGON_CACHE_DIR, deadline=self._usage_deadline
+        )
         if ranked:
             logger.info("Using Pikalytics M-D ranked spreads for %s", ", ".join(ranked))
             for name, rows in ranked.items():
@@ -465,6 +475,12 @@ class _SmogonSets:
             )
 
     def initialize(self, pkmn_mode: str, battle: Battle):
+        # All sources and retries share at most a third of preview time.
+        self._usage_deadline = None
+        if getattr(battle, "preview_started_at", None) is not None:
+            self._usage_deadline = (
+                battle.preview_started_at + FoulPlayConfig.search_time_ms / 3000
+            )
         opponent = battle.opponent
         pkmn_names = set()
         for p in (

@@ -115,12 +115,17 @@ fn search<'py>(
     }
 
     let combine = shared && worlds.len() > 1;
-    let root_batch = World::root_batch(&worlds, combine).map_err(PyValueError::new_err)?;
+    let forced = worlds.iter().all(World::only_action);
+    let root_batch = World::root_batch(&worlds, combine, forced).map_err(PyValueError::new_err)?;
     let mut rows = root_batch.players.len();
     let mut batches = usize::from(rows > 0);
     let now = Instant::now();
     let scores = infer(py, evaluate, root_batch)?;
-    let mut inference = now.elapsed();
+    let mut inference = if forced {
+        Duration::ZERO
+    } else {
+        now.elapsed()
+    };
     // The root pass only orders moves. Its value predictions earn no visits.
     World::install_roots(&mut worlds, combine, &scores[rows..]);
     let mut order = schedule.unwrap_or_else(|| (0..worlds.len()).collect());
@@ -130,6 +135,7 @@ fn search<'py>(
     let mut started = 0;
     let mut depths = [0u32; 7];
     let mut estimate = Duration::ZERO;
+    let limit = if forced { 0 } else { limit };
     while started < limit || !active.is_empty() {
         let before = Instant::now();
         let mut target = batch_size;

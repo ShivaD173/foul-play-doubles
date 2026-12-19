@@ -2,6 +2,7 @@
 
 import atexit
 import faulthandler
+import os
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from threading import Lock
@@ -28,6 +29,14 @@ def get_search_executor(workers: int) -> ProcessPoolExecutor:
             )
             _worker_count = workers
         return _executor
+
+
+def warmup_preview_workers(workers: int):
+    """Start the preview share of the pool before a decision is timed."""
+    pool = get_search_executor(workers)
+    ready = [pool.submit(os.getpid) for _ in range(max(1, workers // 2))]
+    for task in ready:
+        task.result()
 
 
 def get_neural_executor() -> ProcessPoolExecutor:

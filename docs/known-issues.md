@@ -65,7 +65,9 @@ target itself remains unfixed.
 
 ## Search timing and benchmark limits
 
-- Battle search samples **four opponent states**. `--search-time-ms` is a budget
+- Team preview shares one `--search-time-ms` deadline across setup and all
+  parallel samples. See [preview timing](neural-search.md) for timeout behavior.
+- Standard turn search samples **four opponent states**. `--search-time-ms` is a budget
   for each sampled state. With one process, four 10-second searches require
   roughly 40 seconds plus overhead; multiple processes compete for CPU/memory.
 - The current client calls the engine without passing a thread count. Process

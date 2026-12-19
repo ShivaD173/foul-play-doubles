@@ -157,9 +157,13 @@ pub struct World {
 }
 
 impl World {
+    pub fn only_action(&self) -> bool {
+        self.root.options.get().unwrap().s1.len() == 1
+    }
+
     // Batch our public policy once and each distinct opponent policy once.
     // Use the engine's root-specific legal pairs, including forced switches.
-    pub fn root_batch(worlds: &[Self], combine: bool) -> Result<Batch, String> {
+    pub fn root_batch(worlds: &[Self], combine: bool, forced: bool) -> Result<Batch, String> {
         let first = &worlds[0];
         let team = combine.then(|| first.start.sides[0].serialize());
         let ours = &first.root.options.get().unwrap().s1;
@@ -179,6 +183,10 @@ impl World {
                     "shared search requires identical player teams and root actions".into(),
                 );
             }
+            // Still check shared root compatibility before skipping inference.
+            if forced {
+                continue;
+            }
             let b = world.adapter.project(&world.start, &world.trace, 0)?;
             for (side, arms) in [&opts.s1, &opts.s2].into_iter().enumerate() {
                 if arms.len() > 1 && !(side == 0 && reuse) {
@@ -191,6 +199,8 @@ impl World {
     }
 
     pub fn install_roots(worlds: &mut [Self], combine: bool, mut scores: &[f32]) {
+        // With a forced root there are no rankings, even for the opponent.
+        let rank_opponent = !scores.is_empty();
         let public = combine.then(|| Rc::new(Decision::default()));
         for world in worlds {
             // Before any walks start the world owns the only root reference.
@@ -207,7 +217,9 @@ impl World {
             } else {
                 opts.s1 = ranked(&mut pairs(&opts.s1), &mut scores);
             }
-            opts.s2 = ranked(&mut pairs(&opts.s2), &mut scores);
+            if rank_opponent {
+                opts.s2 = ranked(&mut pairs(&opts.s2), &mut scores);
+            }
             world.shared = combine;
             world.bindings.get_mut().insert(
                 world.root.as_key(),
@@ -690,7 +702,7 @@ mod tests {
 
     fn check_cancellation(loss: u32) {
         let mut worlds = [fixture(), fixture()];
-        let batch = World::root_batch(&worlds, true).unwrap();
+        let batch = World::root_batch(&worlds, true, false).unwrap();
         World::install_roots(&mut worlds, true, &vec![1.; batch.actions.len() / 5]);
         let w = &worlds[0];
         let binding = w.bindings.borrow()[&w.root.as_key()].clone();

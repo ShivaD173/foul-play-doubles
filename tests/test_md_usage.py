@@ -1,9 +1,12 @@
+from threading import Event
+from time import monotonic
 from unittest.mock import Mock
 
 import pytest
 import requests
 
 from data import pikalytics
+from config import FoulPlayConfig
 from data.pkmn_sets import _SmogonSets
 from fp.battle import Pokemon
 from tests.test_mega_search_state import battle
@@ -52,6 +55,36 @@ def report(species):
     response = Mock(status_code=200)
     response.json.return_value = {"data": data}
     return response
+
+
+def test_preview_downloads_share_one_timeout_and_keep_cached_spreads(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr("data.pkmn_sets.SMOGON_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 300, raising=False)
+    b = battle()
+    b.opponent.reserve = [Pokemon("primarina", 50), Pokemon("froslass", 50)]
+    cache = tmp_path / f"pikalytics-{pikalytics.FORMAT}-primarina.json"
+    cache.write_text('[{"21,0,24,5,0,16": 0.088}, {"modest": 1.0}]')
+    release = Event()
+
+    def slow_report(url, timeout):
+        release.wait(3)
+        return report("Froslass")
+
+    fetch = Mock(side_effect=slow_report)
+    monkeypatch.setattr(requests, "get", fetch)
+    sets = _SmogonSets()
+    b.preview_started_at = monotonic()
+    try:
+        sets.initialize(pikalytics.FORMAT, b)
+        assert monotonic() - b.preview_started_at < 1
+        fetch.assert_called_once()
+        assert 0 < fetch.call_args.kwargs["timeout"] <= 0.1
+        assert sets.pkmn_sets["primarina"][0].evs == (21, 0, 24, 5, 0, 16)
+        assert "froslass" not in sets.pkmn_sets
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("suffix", ["", "bo3"])

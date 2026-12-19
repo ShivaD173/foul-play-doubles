@@ -2,6 +2,7 @@ import json
 import asyncio
 from copy import deepcopy
 import logging
+from time import monotonic
 
 import constants
 from config import FoulPlayConfig, SaveReplay
@@ -201,6 +202,7 @@ async def start_standard_battle(
     battle.opponent.from_packed_string(opponent_showteam)
 
     await get_first_request_json(ps_websocket_client, battle)
+    battle.preview_started_at = monotonic()
     battle.user.apply_own_team_data(team_dict)
     # The server's own sheet confirms the nature without replacing live stats.
     own_sheets = [

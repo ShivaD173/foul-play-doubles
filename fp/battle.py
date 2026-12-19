@@ -78,6 +78,7 @@ class Battle:
         self.trick_room_turns_remaining = 0
         self.gravity = False
         self.team_preview = False
+        self.preview_started_at = None
 
         self.turn = False
 

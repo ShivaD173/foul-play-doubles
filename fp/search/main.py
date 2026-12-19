@@ -1,11 +1,14 @@
 import logging
 import math
 import random
+from concurrent.futures import wait
 from copy import deepcopy
+from time import monotonic
 
 from poke_engine import TeamPreviewFilters
 from fp.search.team_preview import TeamPreviewFilterSide, team_preview_options
 from fp.search.executor import get_search_executor
+from fp.search.helpers import only_turn_action
 
 import constants
 from data.pkmn_sets import SmogonSets
@@ -16,6 +19,7 @@ from poke_engine import (
     State as PokeEngineState,
     monte_carlo_tree_search,
     MctsResult,
+    MctsSideResult,
     monte_carlo_tree_search_team_preview,
 )
 
@@ -104,6 +108,10 @@ def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
     """Return eligible joint actions in descending order of selection probability."""
     final_policy = {}
     for mcts_result, sample_chance, index in mcts_results:
+        if mcts_result.total_visits == 0 and len(mcts_result.side_one) == 1:
+            action = mcts_result.side_one[0].move_choice
+            final_policy[action] = final_policy.get(action, 0) + sample_chance
+            continue
         this_policy = max(mcts_result.side_one, key=lambda x: x.visits)
         logger.info(
             "Policy {}: {} visited {}% avg_score={} sample_chance_multiplier={}".format(
@@ -214,9 +222,18 @@ def get_teampreview_filters(
 
 
 def get_result_from_teampreview_mcts(
-    state: str, search_time_ms: int, index: int, team_preview_filter: TeamPreviewFilters
-) -> MctsResult:
+    state: str,
+    search_time_ms: int,
+    index: int,
+    team_preview_filter: TeamPreviewFilters,
+    deadline: float | None = None,
+) -> MctsResult | None:
     poke_engine_state = PokeEngineState.from_string(state)
+    if deadline is not None:
+        # Startup, queueing and deserialization all consume the same budget.
+        search_time_ms = min(search_time_ms, int((deadline - monotonic()) * 1000))
+        if search_time_ms < 1:
+            return None
     return monte_carlo_tree_search_team_preview(
         poke_engine_state,
         team_preview_filter,
@@ -240,6 +257,11 @@ def find_best_move(battle):
 
 
 def search_turn(battle):
+    forced = only_turn_action(battle)
+    if forced is not None:
+        logger.info("Only one action, skipping MCTS: %s", forced)
+        return [(MctsResult([MctsSideResult(forced, 0.0, 0)], [], 0), 1.0, 0)]
+
     if FoulPlayConfig.neural_checkpoint:
         from fp.search.neural import search_samples
 
@@ -275,8 +297,12 @@ def find_best_move_teampreview(battle):
 
 
 def search_team_preview(battle):
+    started = getattr(battle, "preview_started_at", None)
+    if started is None:
+        started = monotonic()
+    budget = FoulPlayConfig.search_time_ms / 1000
+    deadline = started + budget
     parallelism = max(1, FoulPlayConfig.parallelism // 2)
-    search_time_per_battle = min(40_000, FoulPlayConfig.search_time_ms * 2)
 
     battles = get_battles_for_team_preview(battle, parallelism)
 
@@ -285,16 +311,13 @@ def search_team_preview(battle):
     )
     team_preview_filters = get_teampreview_filters(battle, our_side_filter, parallelism)
 
-    num_battles = len(battles)
-    logger.info("Searching for a move using MCTS...")
     logger.info(
-        "Sampling {} battles at {}ms each".format(num_battles, search_time_per_battle)
+        "Team preview: %s samples sharing %s ms",
+        parallelism,
+        FoulPlayConfig.search_time_ms,
     )
 
-    # Preview submits fewer jobs; it can share the battle workers without
-    # creating a second pool that remains idle during the rest of the game.
-    executor = get_search_executor(FoulPlayConfig.parallelism)
-    futures = []
+    jobs = []
     for index, ((b, chance), tp_filter) in enumerate(
         zip(battles, team_preview_filters)
     ):
@@ -306,13 +329,56 @@ def search_team_preview(battle):
         )
         state = battle_to_poke_engine_state(b).to_string()
         logger.debug("Calling with %s state: %s", index, state)
-        fut = executor.submit(
-            get_result_from_teampreview_mcts,
-            state,
-            search_time_per_battle,
-            index,
-            tp_filter,
-        )
-        futures.append((fut, chance, index))
+        jobs.append((state, tp_filter, chance))
 
-    return collect_mcts_results(futures)
+    results = _run_preview_jobs(jobs, deadline, FoulPlayConfig.search_time_ms)
+    logger.info(
+        "Team preview: %.1f ms, iterations %s",
+        (monotonic() - started) * 1000,
+        [result.total_visits for result, _, _ in results],
+    )
+    return results
+
+
+def _run_preview_jobs(jobs, deadline, budget_ms):
+    # The native loop checks time every 1,000 visits and must free the tree
+    # before returning. Leave room for that and for transferring the result.
+    block_seconds = 0.012
+    worker_deadline = deadline - block_seconds - budget_ms / 1000 * 0.025
+    futures = []
+    if monotonic() < worker_deadline:
+        executor = get_search_executor(FoulPlayConfig.parallelism)
+        for index, (state, tp_filter, _) in enumerate(jobs):
+            futures.append(
+                executor.submit(
+                    get_result_from_teampreview_mcts,
+                    state,
+                    budget_ms,
+                    index,
+                    tp_filter,
+                    worker_deadline,
+                )
+            )
+        wait(futures, timeout=max(0, deadline - monotonic() - block_seconds))
+
+    # A cold process pool may not start even one job in a short budget.
+    # In that case use one local native block with the same preview filters.
+    backup = None
+    if not any(f.done() and f.result() is not None for f in futures):
+        state, tp_filter, _ = jobs[0]
+        backup = get_result_from_teampreview_mcts(state, 1, 0, tp_filter)
+    if futures:
+        wait(futures, timeout=max(0, deadline - monotonic() - 0.002))
+    results = []
+    for index, future in enumerate(futures):
+        if not future.done():
+            future.cancel()
+            continue
+        result = future.result()
+        if result is not None:
+            results.append((result, jobs[index][2], index))
+    if not results:
+        logger.warning("Preview workers missed the deadline, using local preview MCTS")
+        return [(backup, 1.0, 0)]
+    total = sum(weight for _, weight, _ in results)
+    return [(result, weight / total, i) for result, weight, i in results]

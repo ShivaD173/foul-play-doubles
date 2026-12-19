@@ -1,10 +1,13 @@
 import pickle
+from concurrent.futures import Future
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from poke_engine import Move, Pokemon, Side, SideSlot, State
 
 from fp.battle import BattleData
+from fp.search import main
 from fp.search.main import get_teampreview_filters, get_result_from_teampreview_mcts
 from fp.search.team_preview import TeamPreviewFilterSide, team_preview_options
 
@@ -17,6 +20,56 @@ def preview_battle(history=None):
         opponent=SimpleNamespace(reserve=[SimpleNamespace(name=n) for n in NAMES]),
         previous_battle_data=history or [],
     )
+
+
+def test_preview_budget_includes_setup_and_worker_queue(monkeypatch):
+    b = preview_battle()
+    b.preview_started_at = 10.0
+    monkeypatch.setattr(main.FoulPlayConfig, "parallelism", 4, raising=False)
+    monkeypatch.setattr(main.FoulPlayConfig, "search_time_ms", 1000, raising=False)
+    monkeypatch.setattr(main, "monotonic", lambda: 10.25)
+    monkeypatch.setattr(main, "get_battles_for_team_preview", lambda *_: [(b, 0.5)] * 2)
+    monkeypatch.setattr(main, "battle_to_poke_engine_state", Mock())
+    monkeypatch.setattr(main, "PokeEngineState", Mock())
+    native = Mock(return_value=SimpleNamespace(total_visits=1000))
+    monkeypatch.setattr(main, "monte_carlo_tree_search_team_preview", native)
+    executor = Mock()
+    monkeypatch.setattr(main, "get_search_executor", lambda _: executor)
+    pending, done = Future(), Future()
+    done.set_result(native.return_value)
+    executor.submit.side_effect = [pending, done]
+    waits = Mock()
+    monkeypatch.setattr(main, "wait", waits)
+
+    assert main.search_team_preview(b) == [(native.return_value, 1.0, 1)]
+    assert pending.cancelled()
+    assert all(0 < call.kwargs["timeout"] <= 0.75 for call in waits.call_args_list)
+    first, second = executor.submit.call_args_list
+    assert first.args[-1] == second.args[-1] <= 11.0
+    worker, *args = first.args
+    monkeypatch.setattr(main, "monotonic", lambda: 10.5)
+    worker(*args)
+    assert 400 <= native.call_args.args[-1] <= 500
+    monkeypatch.setattr(main, "monotonic", lambda: 11.1)
+    assert worker(*args) is None
+    native.assert_called_once()
+
+
+def test_cold_preview_uses_one_local_search_without_waiting_forever(monkeypatch):
+    monkeypatch.setattr(main.FoulPlayConfig, "parallelism", 1, raising=False)
+    monkeypatch.setattr(main, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(main, "wait", Mock())
+    pending = Future()
+    executor = Mock()
+    executor.submit.return_value = pending
+    monkeypatch.setattr(main, "get_search_executor", lambda _: executor)
+    local = Mock()
+    monkeypatch.setattr(main, "get_result_from_teampreview_mcts", local)
+    filters = object()
+    jobs = [("state", filters, 1.0)]
+    assert main._run_preview_jobs(jobs, 10.1, 100) == [(local.return_value, 1.0, 0)]
+    local.assert_called_once_with("state", 1, 0, filters)
+    assert pending.cancelled()
 
 
 def test_all_teams_have_unique_actions_and_four_distinct_indices():

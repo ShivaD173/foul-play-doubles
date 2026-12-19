@@ -10,6 +10,7 @@ from time import time
 import requests
 
 from data import pokedex
+from data.usage import fetch_usage
 from fp.helpers import natures, normalize_name
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ def parse_usage(html, name):
     return spreads, distribution
 
 
-def _usage(name, cache_dir):
+def _usage(name, cache_dir, deadline):
     cache = Path(cache_dir) / f"pikalytics-{FORMAT}-{name}.json"
     try:
         if time() - cache.stat().st_mtime < 86400:
@@ -66,7 +67,7 @@ def _usage(name, cache_dir):
     slug = pokedex[name]["name"].title()
     url = f"https://www.pikalytics.com/pokedex/{FORMAT}/{slug}"
     try:
-        response = requests.get(url, timeout=3)
+        response = fetch_usage(url, timeout=3, deadline=deadline)
         if response.status_code != 200:
             return {}, {}
         usage = parse_usage(response.content.decode("utf-8", errors="replace"), name)
@@ -81,12 +82,12 @@ def _usage(name, cache_dir):
     return usage
 
 
-def get_md_spreads(opponents, cache_dir):
+def get_md_spreads(opponents, cache_dir, *, deadline=None):
     """Fetch just the missing opponents once at team preview or attachment."""
 
     def load(pokemon):
         name = normalize_name(pokemon.name)
-        spreads, distribution = _usage(name, cache_dir)
+        spreads, distribution = _usage(name, cache_dir, deadline)
         # A sheet reveals the nature. Otherwise approximate the joint weights
         # by independence because the ladder publishes only the marginals.
         if pokemon.known_nature:

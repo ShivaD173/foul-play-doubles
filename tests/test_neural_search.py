@@ -453,8 +453,79 @@ def test_hyper_beam_recharge_in_live_search(native, turn_battle, monkeypatch, in
     assert "mustrecharge" not in sylveon.volatile_statuses
 
 
+@pytest.mark.parametrize("checkpoint", [None, "unused.pt"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_only_replacement_skips_sampling_and_search(
+    monkeypatch, turn_battle, checkpoint, index, capsys
+):
+    from fp import coach, run_battle
+    from fp.search import neural
+
+    battle = turn_battle
+    monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", checkpoint)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Forced turns must not sample teams or start a search")
+
+    monkeypatch.setattr(main, "sample_unrevealed_pkmn", unexpected)
+    monkeypatch.setattr(neural, "search_samples", unexpected)
+    user = battle.user
+    team = [user.slot_a.active, user.slot_b.active, *user.reserve[:2]]
+    team[index].hp = team[2].hp = 0
+    battle.force_switch = (index == 0, index == 1)
+    battle.request_json = _turn_request(team, forceSwitch=list(battle.force_switch))
+    commands = asyncio.run(run_battle.async_pick_move(battle))
+    assert commands[index] == "switch 4"
+    assert commands[1 - index] == "pass"
+    asyncio.run(coach.advise(battle))
+    report = capsys.readouterr().out
+    assert "100.00%" in report and "switch to Rillaboom" in report
+
+
+def test_only_move_respects_target_switch_and_mega_choices(turn_battle):
+    from fp.search.helpers import only_turn_action
+
+    battle = turn_battle
+    user = battle.user
+    user.slot_b.active.hp = 0
+    menu = {"moves": [{"id": "shadowball"}, {"id": "protect", "disabled": True}]}
+    battle.request_json = {"active": [menu, {}]}
+    assert only_turn_action(battle) is None  # switches available
+    menu["trapped"] = True
+    assert only_turn_action(battle) is None  # two foe targets
+    battle.opponent.slot_a.active.hp = 0
+    assert only_turn_action(battle) == ("shadowball,2,b", "No Move")
+    user.slot_a.active.can_mega_evo = True
+    assert only_turn_action(battle) is None
+    user.slot_a.active.can_mega_evo = False
+    menu["moves"][1]["disabled"] = False
+    assert only_turn_action(battle) is None
+    battle.force_switch = (True, False)
+    assert only_turn_action(battle) is None  # two reserves
+    battle.force_switch = (True, True)
+    assert only_turn_action(battle) is None
+
+
+def test_recharge_and_single_spread_move_skip_but_partner_can_still_choose(turn_battle):
+    from fp import run_battle
+    from fp.search.helpers import only_turn_action
+
+    battle = turn_battle
+    user = battle.user
+    team = [user.slot_a.active, user.slot_b.active, *user.reserve[:2]]
+    team[2].hp = team[3].hp = 0
+    menus = [{"moves": [{"id": "makeitrain"}]}, {"moves": [{"id": "recharge"}]}]
+    battle.request_json = _turn_request(team, active=menus)
+    assert asyncio.run(run_battle.async_pick_move(battle)) == (
+        "move makeitrain",
+        "move recharge 1",
+    )
+    menus[0]["moves"].append({"id": "protect"})
+    user.update_from_request_json(battle.request_json)
+    assert only_turn_action(battle) is None
+
+
 def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
-    import numpy as np
     from fp.search import neural
 
     battle = turn_battle
@@ -471,7 +542,7 @@ def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
     states, masks, schedule = neural.sample_pool(battle)
 
     def predict(*args):
-        return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+        pytest.fail("Forced root called the neural model")
 
     result = native.search(
         states,
@@ -484,9 +555,9 @@ def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
     )
     assert [p.max_hp for p in team] == maxima
     assert team[1].hp == team[2].hp == 0
-    assert result["simulations"] == 16
-    choices = {pair for pair, _, visits in result["worlds"][0][1] if visits}
-    assert choices == {("No Move", "switch rillaboom")}
+    assert result["simulations"] == result["rows"] == result["batches"] == 0
+    assert sum(result["depth_counts"]) == sum(result["sample_visits"]) == 0
+    assert result["worlds"][0][1] == [(("No Move", "switch rillaboom"), 0.0, 0)]
 
 
 def test_pool_preserves_draw_weights_and_known_reserves(turn_battle):

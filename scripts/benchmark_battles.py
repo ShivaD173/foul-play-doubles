@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from concurrent.futures import ProcessPoolExecutor
-from itertools import combinations, cycle
+from itertools import combinations, cycle, islice
 import json
 import logging
 from multiprocessing import get_context
@@ -13,7 +13,7 @@ import random
 import shutil
 import subprocess
 import sys
-from time import perf_counter
+from time import monotonic, perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,6 +25,7 @@ from data.pkmn_sets import SmogonSets, get_default_sets  # noqa: E402
 from fp.battle import Battle  # noqa: E402
 from fp.battle_modifier import update_battle  # noqa: E402
 from fp.run_battle import async_pick_move, async_pick_move_teampreview  # noqa: E402
+from fp.search.executor import warmup_preview_workers  # noqa: E402
 from fp.search.neural import warmup_live_search  # noqa: E402
 from fp.search.poke_engine_helpers import check_md_engine  # noqa: E402
 
@@ -32,7 +33,7 @@ FORMAT = "gen9championsvgc2026regmd"
 DEFAULT_SIM = ROOT.parent / "openVGCengine/vendor/pokemon-showdown/dist/sim"
 if not (DEFAULT_SIM / "index.js").is_file():
     DEFAULT_SIM = ROOT.parent / "pokemon-showdown/dist/sim"
-DEFAULT_TEAMS = sorted((ROOT / "scripts/benchmark_teams").glob("*.team"))
+DEFAULT_TEAM_DIR = ROOT / "scripts/benchmark_teams/hibiki-md"
 
 
 def configure(args, neural):
@@ -43,6 +44,7 @@ def configure(args, neural):
     cfg.search_time_ms = args.search_time_ms
     apply_mods(FORMAT)
     check_md_engine()
+    warmup_preview_workers(cfg.parallelism)
     if neural:
         cfg.neural_checkpoint = args.neural_checkpoint
         cfg.neural_search_options = NeuralSearchOptions.from_args(args)
@@ -61,6 +63,7 @@ def configure(args, neural):
 def new_battle(view, usage):
     req = view["request"]
     battle = Battle("battle-" + FORMAT + "-local")
+    battle.preview_started_at = monotonic()
     battle.generation = "gen9"
     battle.battle_type = constants.STANDARD_BATTLE
     battle.user.initialize_first_turn_user_from_json(req)
@@ -101,14 +104,10 @@ async def preview(battle, lineup):
             for p in battle.user.reserve
             if p.name not in omitted and (p.name in leads) == lead
         )
-    for p in battle.user.reserve:
-        if str(p.index) not in lineup:
-            p.hp = 0
-            p.name = "none"
     return lineup
 
 
-def decide(view, seed, lineup, usage):
+def _decide(view, seed, lineup, usage):
     global battle
     random.seed(seed)
     req = view["request"]
@@ -119,6 +118,12 @@ def decide(view, seed, lineup, usage):
     if not update_battle(battle, "|request|" + json.dumps(req)):
         return None
     return ",".join(asyncio.run(async_pick_move(battle)))
+
+
+def decide(view, seed, lineup, usage):
+    before = perf_counter()
+    choice = _decide(view, seed, lineup, usage)
+    return choice, round(1000 * (perf_counter() - before), 1) if choice else None
 
 
 def play(args, players, teams, seed, neural_side, preview_choices):
@@ -148,19 +153,22 @@ def play(args, players, teams, seed, neural_side, preview_choices):
                 break
             message = []
             times = []
-            # Don't run simultaneous searches on the same machine. Neither
-            # player receives the other player's choice until both commit.
-            for i, view in enumerate(frame["views"]):
-                player = players["neural" if i == neural_side else "standard"]
-                before = perf_counter()
-                choice = player.submit(
+            # Each preview uses half a pool. Overlap them, but keep full
+            # turn searches sequential so the engines don't compete for CPU.
+            tasks = (
+                players["neural" if i == neural_side else "standard"].submit(
                     decide, view, rng.getrandbits(64), preview_choices[i], args.usage
-                ).result()
-                times.append(
-                    round(1000 * (perf_counter() - before), 1) if choice else None
                 )
-                if view["request"].get("teamPreview"):
+                for i, view in enumerate(frame["views"])
+            )
+            is_preview = all(v["request"].get("teamPreview") for v in frame["views"])
+            if is_preview:
+                tasks = list(tasks)
+            for i, task in enumerate(tasks):
+                choice, elapsed = task.result()
+                if is_preview:
                     preview_choices[i] = choice
+                times.append(elapsed)
                 message.append(choice)
             decisions.append(
                 dict(turn=frame["turn"], choices=message, elapsed_ms=times)
@@ -184,14 +192,38 @@ def play(args, players, teams, seed, neural_side, preview_choices):
     )
 
 
+def team_files(folder):
+    return sorted(
+        p
+        for p in folder.iterdir()
+        if p.is_file()
+        and not p.name.startswith(".")
+        and p.suffix.lower() in {".team", ".txt"}
+    )
+
+
+def matchups(args):
+    if args.team_dir is None:
+        yield from islice(cycle(combinations(args.teams, 2)), args.pairs)
+        return
+    for pair in range(args.pairs):
+        # Separate RNG from Showdown so a logged pair seed reproduces the draw.
+        rng = random.Random(f"teams:{args.seed + pair}")
+        yield rng.choice(args.teams), rng.choice(args.teams)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "teams",
         type=Path,
         nargs="*",
-        default=DEFAULT_TEAMS,
-        help="Two or more Showdown team export files (default: included M-D teams)",
+        help="Cycle through matchups between these explicit Showdown team files",
+    )
+    parser.add_argument(
+        "--team-dir",
+        type=Path,
+        help="Draw each side independently from .team and .txt files (default: Hibiki's 30 M-D teams)",
     )
     parser.add_argument(
         "--showdown-sim", type=Path, default=os.environ.get("SHOWDOWN_SIM", DEFAULT_SIM)
@@ -200,9 +232,11 @@ def parse_args():
         "--pairs",
         type=int,
         default=1,
-        help="Number of two-game pairs, cycling through team matchups",
+        help="Number of two-game pairs, swapping teams for each rematch",
     )
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--seed", type=int, help="First pair seed (random for directory draws)"
+    )
     parser.add_argument("--search-time-ms", type=int, default=1000)
     parser.add_argument("--search-parallelism", type=int, default=4)
     parser.add_argument(
@@ -225,8 +259,19 @@ def parse_args():
         parser.error(
             "Standard MCTS needs at least four workers to run its four samples in one time budget"
         )
-    if len(args.teams) < 2 or not all(p.is_file() for p in args.teams):
+    if not args.teams:
+        args.team_dir = args.team_dir or DEFAULT_TEAM_DIR
+        if not args.team_dir.is_dir():
+            parser.error(f"Team directory not found: {args.team_dir}")
+        args.teams = team_files(args.team_dir)
+        if not args.teams:
+            parser.error(f"No .team or .txt files in {args.team_dir}")
+    elif args.team_dir is not None:
+        parser.error("Choose either --team-dir or explicit team files")
+    elif len(args.teams) < 2 or not all(p.is_file() for p in args.teams):
         parser.error("Provide at least two existing Showdown team files")
+    if args.seed is None:
+        args.seed = random.SystemRandom().getrandbits(32) if args.team_dir else 0
     if not Path(args.neural_checkpoint).is_file():
         parser.error("Set --neural-checkpoint to the path to ckpt_75000.pt")
     if not shutil.which("node"):
@@ -243,13 +288,11 @@ def parse_args():
 def run(args, players):
     scores = dict(neural=0, standard=0, draw=0)
     pair_scores = [0, 0, 0]
-    matchups = cycle(combinations(args.teams, 2))
-    for pair in range(args.pairs):
-        teams = next(matchups)
+    for pair, teams in enumerate(matchups(args)):
         preview_choices = [None, None]
         margin = 0
         print(
-            f"Pair {pair + 1}/{args.pairs}  {teams[0].name} vs {teams[1].name}",
+            f"Pair {pair + 1}/{args.pairs}  seed={args.seed + pair}  {teams[0].name} vs {teams[1].name}",
             flush=True,
         )
         for side in (pair % 2, 1 - pair % 2):
@@ -280,19 +323,20 @@ def main():
     args = parse_args()
     print(
         f"M-D | {args.pairs * 2} games | {args.search_time_ms} ms per decision | "
+        f"{len(args.teams)} teams ({'random' if args.team_dir else 'cycle'}) | "
         f"spreads={'usage' if args.usage else 'offline defaults'}",
         flush=True,
     )
 
-    def player(neural):
-        return ProcessPoolExecutor(
-            1,
-            mp_context=get_context("spawn"),
-            initializer=configure,
-            initargs=(args, neural),
-        )
+    def player():
+        return ProcessPoolExecutor(1, mp_context=get_context("spawn"))
 
-    with player(True) as neural, player(False) as standard:
+    with player() as neural, player() as standard:
+        for ready in (
+            neural.submit(configure, args, True),
+            standard.submit(configure, args, False),
+        ):
+            ready.result()
         run(args, dict(neural=neural, standard=standard))
 
 

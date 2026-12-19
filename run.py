@@ -8,7 +8,7 @@ from config import FoulPlayConfig, init_logging, BotModes
 
 from teams import load_team, TeamListIterator
 from fp.run_battle import pokemon_battle
-from fp.search.executor import shutdown_search_executor
+from fp.search.executor import shutdown_search_executor, warmup_preview_workers
 from fp.websocket_client import PSWebsocketClient
 
 from data import all_move_json
@@ -70,6 +70,7 @@ async def run_foul_play():
 
         warmup_live_search()
 
+    warmup_preview_workers(FoulPlayConfig.parallelism)
     ps_websocket_client = await PSWebsocketClient.create(
         FoulPlayConfig.username, FoulPlayConfig.password, FoulPlayConfig.websocket_uri
     )

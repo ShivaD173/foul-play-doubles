@@ -245,7 +245,7 @@ class _FoulPlayConfig:
             "--search-time-ms",
             type=int,
             default=100,
-            help="Time to search per battle in milliseconds",
+            help="Milliseconds for the whole team preview, a neural turn, or each standard turn sample",
         )
         parser.add_argument(
             "--search-parallelism",

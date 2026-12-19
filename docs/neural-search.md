@@ -91,17 +91,18 @@ git -C ../pokemon-showdown checkout 71f3f3178ae50583272f9686a29c6c3a877f3e6f
 (cd ../pokemon-showdown && npm ci --omit=dev && node build)
 ```
 
-For a quick two-game check with the included rain and Tailwind teams, run
+For a two-game check using [Hibiki’s 30 M-D teams](../scripts/benchmark_teams/hibiki-md),
+run
 
 ```sh
 source .venv/bin/activate
 python scripts/benchmark_battles.py --verbose
 ```
 
-For 20 games on Apple Silicon with your own Showdown text exports, run
+For 20 games on Apple Silicon using the same pool, run
 
 ```sh
-python scripts/benchmark_battles.py team-a.txt team-b.txt \
+python scripts/benchmark_battles.py \
   --pairs 10 --search-time-ms 5000 --search-parallelism 4 \
   --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
   --neural-device mps --neural-precision fp32 --neural-batch-size 256 \
@@ -111,14 +112,20 @@ python scripts/benchmark_battles.py team-a.txt team-b.txt \
   --output results.jsonl
 ```
 
-- Supply one legal six-Pokémon team per file. With three or more files the
-  script cycles through all matchups. `--pairs` sets the total number of pairs.
+- Each pair starts with two independent uniform draws from the 30 saved teams.
+  Both players may draw the same team. They swap teams for the rematch.
+  `--pairs` sets the total number of pairs. The script prints the pair seed
+  and both filenames. Pass `--seed 42` to repeat a sequence of team draws.
+- To sample another folder, pass `--team-dir path/to/teams`. Use one legal
+  six-Pokémon Showdown export per `.team` or `.txt` file. To cycle through
+  fixed matchups instead, supply explicit paths such as `team-a.txt team-b.txt`.
 - Both bots use the current Foul Play client, simulator and final move selection.
   Standard MCTS runs four independent samples in parallel. Neural MCTS uses
-  a shared tree. The two bots search sequentially to avoid competing for CPU.
+  a shared tree. The two bots take turns searching during play to avoid competing for CPU.
   An eight-turn game at five seconds per decision takes roughly 80 seconds
   plus preview, replacements and startup.
-- The first game uses standard MCTS for both previews. The second swaps the
+- The first game runs both standard MCTS previews concurrently within one
+  `--search-time-ms` window. Each uses half the configured workers. The second swaps the
   engines between teams and repeats the preview choices and Showdown RNG seed.
   Each player sees its own private requests and the open sheets. Games are
   independent doubles battles with no best-of-three carryover.
@@ -129,8 +136,8 @@ python scripts/benchmark_battles.py team-a.txt team-b.txt \
   engine with more wins across its two games. A split counts as a tied pair.
   Use several matchups before drawing conclusions about strength.
 - `--output` appends one JSON record per completed game, including settings,
-  public battle log, choices and wall times in p1/p2 order. The first preview
-  includes worker startup. A rejected choice or search failure stops the run
+  public battle log, choices and decision times in p1/p2 order. Worker and
+  model warmup happen before timing starts. A rejected choice or search failure stops the run
   without scoring the unfinished game.
 
 ## Run offline
@@ -147,6 +154,15 @@ python -m fp.search.neural neural/opening.state \
 The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`.
 
 ### Final action selection
+
+When Showdown's request leaves only one joint action, the live bot, coach and
+battle benchmark skip opponent sampling and search. This includes a forced
+replacement with just one eligible reserve. A single available move can still
+have multiple targets, a switch alternative or an optional Mega Evolution.
+The native neural search also checks the engine's full root options before
+progressive widening. A forced choice has 100% selection probability and
+records zero simulations and zero inference batches. Rebuild with `make neural`
+to update the native search.
 
 After combining visit shares across samples, Foul Play keeps actions with at least 85% of the leader's share. It draws one action using softmax with temperature 0.10 and weights `exp((share / best_share - 1) / 0.10)`. With 100, 90 and 84 visits, the first two actions have selection probabilities of 73.1% and 26.9%. The third is excluded. Tied leaders get equal weight.
 
@@ -219,7 +235,15 @@ Each draw has equal weight. Identical teams share one simulation state and keep 
 
 Our move statistics, visit counts and widening are shared at the root and after matching observed histories. A child is identified by its parent, our command pair, the player's encoded observation and our legal pairs. The observation is an approximation of the public history, subject to the event limitations below. Each sample retains its opponent actions, scores and weighted simulator transitions. A switch or damage roll from one team cannot be replayed on a different team. The usual Foul Play selector receives one root policy.
 
-Team sampling and search share the turn budget. The engine reduces the in-flight limit near the deadline. An inference already running can finish late, especially with large batches and short budgets. Team preview continues to use Foul Play's usual worker pool and `--search-parallelism`.
+Team sampling and search share the turn budget. The engine reduces the in-flight limit near the deadline. An inference already running can finish late, especially with large batches and short budgets.
+
+Team preview uses standard Foul Play MCTS in both modes. Once the request and
+team sheets are available, setup and all samples share one `--search-time-ms`
+budget. Usage downloads have up to a third of that time. The bot uses cached
+or default spreads when a source times out. It combines the samples that
+finish on time. If none finish, it uses a short local preview search with the
+same lineup constraints. Very short budgets can overrun by one native block
+of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
