@@ -35,6 +35,14 @@ def test_fainted_conditions_keep_existing_semantics(condition):
     assert get_pokemon_info_from_condition(condition) == (0, 0, None)
 
 
+def test_faint_retains_last_known_max_hp_and_clears_status():
+    mon = Pokemon("rillaboom", 50)
+    mon.update_condition("41/205 brn")
+    assert (mon.hp, mon.max_hp, mon.status) == (41, 205, "brn")
+    mon.update_condition("0 fnt")
+    assert (mon.hp, mon.max_hp, mon.status) == (0, 205, None)
+
+
 @pytest.mark.parametrize("condition", ["", "50/100garbage", "50/100yy", "50/100 xyz"])
 def test_invalid_conditions_are_not_silently_accepted(condition):
     with pytest.raises(ValueError):

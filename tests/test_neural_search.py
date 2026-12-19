@@ -366,6 +366,59 @@ def turn_battle(monkeypatch):
     return battle
 
 
+def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
+    import numpy as np
+    from fp.search import neural
+
+    battle = turn_battle
+    battle.turn = 5
+    battle.force_switch = (False, True)
+    user = battle.user
+    team = [user.slot_a.active, user.slot_b.active, *user.reserve[:2]]
+    # The second active just fainted. One earlier KO is already on the bench.
+    for i in (1, 2):
+        team[i].hp = 0
+    maxima = [p.max_hp for p in team]
+    request = {
+        "forceSwitch": list(battle.force_switch),
+        "side": {
+            "pokemon": [
+                {
+                    "ident": f"p1: {p.name}",
+                    "details": f"{p.name}, L50",
+                    "active": i < 2,
+                    "condition": f"{p.hp}/{p.max_hp}" if p.hp else "0 fnt",
+                    "moves": [m.name for m in p.moves],
+                    "ability": p.ability,
+                    "item": p.item,
+                    "stats": {},
+                }
+                for i, p in enumerate(team)
+            ]
+        },
+    }
+    user.update_from_request_json(request)
+    states, masks, schedule = neural.sample_pool(battle)
+
+    def predict(*args):
+        return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    result = native.search(
+        states,
+        predict,
+        seen=masks,
+        schedule=schedule,
+        turn=5,
+        iterations=16,
+        milliseconds=0,
+    )
+    assert [p.max_hp for p in team] == maxima
+    assert team[1].hp == team[2].hp == 0
+    assert result["simulations"] == 16
+    choices = {pair for pair, _, visits in result["worlds"][0][1] if visits}
+    assert choices == {("No Move", "switch rillaboom")}
+
+
 def test_pool_preserves_draw_weights_and_known_reserves(turn_battle):
     from fp.search import neural
 

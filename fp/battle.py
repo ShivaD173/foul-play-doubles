@@ -538,9 +538,7 @@ class Battler:
                 pkmn_dict[constants.IDENT]
             )
             pkmn.reviving = pkmn_dict.get(constants.REVIVING, False)
-            pkmn.hp, pkmn.max_hp, pkmn.status = get_pokemon_info_from_condition(
-                pkmn_dict[constants.CONDITION]
-            )
+            pkmn.update_condition(pkmn_dict[constants.CONDITION])
             pkmn.ability = pkmn_dict[constants.REQUEST_DICT_ABILITY]
             pkmn.item = pkmn_dict[constants.ITEM] if pkmn_dict[constants.ITEM] else None
             for stat, number in pkmn_dict[constants.STATS].items():
@@ -590,9 +588,7 @@ class Battler:
             pkmn.ability = pkmn_dict[constants.REQUEST_DICT_ABILITY]
             pkmn.index = index + 1
             pkmn.reviving = pkmn_dict.get(constants.REVIVING, False)
-            pkmn.hp, pkmn.max_hp, pkmn.status = get_pokemon_info_from_condition(
-                pkmn_dict[constants.CONDITION]
-            )
+            pkmn.update_condition(pkmn_dict[constants.CONDITION])
             for stat, number in pkmn_dict[constants.STATS].items():
                 pkmn.stats[constants.STAT_ABBREVIATION_LOOKUPS[stat]] = number
 
@@ -802,6 +798,13 @@ class Pokemon:
         pkmn = Pokemon(name, level)
         pkmn.nickname = nickname
         return pkmn
+
+    def update_condition(self, condition):
+        self.hp, max_hp, self.status = get_pokemon_info_from_condition(condition)
+        # Showdown omits the denominator in "0 fnt". Keep the known max HP
+        # so a fainted team member is still a valid Pokémon in the simulator.
+        if max_hp > 0:
+            self.max_hp = max_hp
 
     def set_spread(self, nature, evs):
         nature = self.known_nature or nature
