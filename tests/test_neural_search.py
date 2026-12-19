@@ -46,7 +46,14 @@ def test_neural_options_for_live_and_offline_search():
             with pytest.raises(SystemExit):
                 parser.parse_args([*args, invalid])
         if live:
-            assert parser.parse_args([]).neural_samples_per_bring == 3
+            assert parser.parse_args([]).neural_samples == 4
+            assert parser.parse_args([]).neural_samples_per_bring is None
+            with pytest.raises(SystemExit):
+                parser.parse_args(["--neural-samples", "0"])
+            with pytest.raises(SystemExit):
+                parser.parse_args(
+                    ["--neural-samples", "4", "--neural-samples-per-bring", "2"]
+                )
             with pytest.raises(SystemExit):
                 parser.parse_args(["--neural-samples-per-bring", "0"])
 
@@ -123,6 +130,69 @@ def test_value_credit_and_policy_only_resumption(native):
     assert sum(score for _, score, _ in theirs) == 0.25
 
 
+def test_neural_root_order_and_widening(native):
+    import numpy as np
+
+    def run(reverse, iterations, teams=1):
+        calls = []
+
+        def predict(field, ids, features, history, actions, players):
+            calls.append(players.tolist())
+            scores = np.arange(1, len(actions) // 5 + 1, dtype=np.float32)
+            if reverse:
+                scores = scores[::-1]
+            # A root value would incorrectly back up a full win.
+            values = np.full(len(players), float(len(calls) == 1), dtype=np.float32)
+            return np.concatenate([values, scores])
+
+        result = native.search(
+            [OPENING] * teams,
+            predict,
+            milliseconds=0,
+            iterations=iterations,
+            batch_size=8,
+            seed=1,
+        )
+        assert calls[0] == [0] + [1] * teams
+        assert result["simulations"] == iterations
+        _, ours, theirs = result["worlds"][0]
+        assert sum(score for _, score, _ in ours) == iterations * 0.5
+        return ours, theirs
+
+    ascending = run(False, 1)
+    descending = run(True, 1)
+    for first, second in zip(ascending, descending):
+        assert first[0][0] == second[-1][0]
+        assert first[-1][0] == second[0][0]
+        assert first[0][2] == second[0][2] == 1
+    for side in run(False, 64):
+        assert sum(n > 0 for _, _, n in side) > 1
+        assert len(side) > 8
+        assert all(n == 0 for _, _, n in side[8:])
+    shared, _ = run(False, 4, teams=4)
+    assert shared[0][0] == ascending[0][0][0]
+    assert all(n == 0 for _, _, n in shared[2:])
+
+
+def test_root_uses_private_opponent_rankings(native):
+    import numpy as np
+
+    def predict(field, ids, features, history, actions, players):
+        rows = actions.reshape(-1, 5)[:, 0]
+        scores = np.zeros(len(players) + len(rows), dtype=np.float32)
+        if len(rows):
+            assert players.tolist() == [0, 1, 1]
+            # The two samples have identical legal moves but opposite preferences.
+            for row, index in ((0, 0), (1, 0), (2, -1)):
+                scores[len(players) + np.flatnonzero(rows == row)[index]] = 1
+        return scores
+
+    result = native.search([OPENING] * 2, predict, milliseconds=0, iterations=2)
+    visits, ours, theirs = result["worlds"][0]
+    assert visits == ours[0][2] == 2
+    assert [n for _, _, n in theirs if n] == [1, 1]
+
+
 def test_shared_schedule_and_large_batches(native):
     import numpy as np
 
@@ -188,6 +258,10 @@ def test_pool_preserves_draw_weights_and_known_reserves(turn_battle):
             observed.opponent.reserve[0].revealed = True
         if n == 2:
             observed.opponent.reserve[1].hp = 0
+        states, masks, schedule = neural.sample_pool(observed)
+        assert len(schedule) == 4
+        assert len(states) == len(masks) == min(4, expected)
+        assert max(Counter(schedule).values()) - min(Counter(schedule).values()) <= 1
         states, masks, schedule = neural.sample_pool(observed, 3)
         assert len(states) == len(masks) == expected
         assert Counter(schedule) == {i: 3 for i in range(expected)}
@@ -295,7 +369,9 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
 
     native.search([OPENING, OPENING], record, milliseconds=0, iterations=2)
-    field, ids, features, history, empty, players = batches[0]
+    root, leaf = batches
+    assert root[-1].tolist() == [0, 1, 1]
+    field, ids, features, history, empty, players = leaf
     assert len(players) == 2 and not len(empty)
     original_threads = torch.get_num_threads()
     try:
@@ -306,7 +382,7 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert next(net.move_out.parameters()).device.type == device
         assert next(net.value.parameters()).device.type == device
         cache = InferenceCache(model)
-        values = cache(*batches[0])
+        values = cache(*leaf)
         # Only row 1 needs a policy. Include a conditional Mega decision
         # and a switch, then revisit with a different order and mask.
         pairs = np.array(
@@ -326,7 +402,7 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert cache.hits >= 6
         # Insert A, B, refresh A, then insert C. Only B should be evicted.
         small = InferenceCache(model, capacity=2)
-        row = [a.reshape(2, -1)[0].copy() for a in batches[0][:4]]
+        row = [a.reshape(2, -1)[0].copy() for a in leaf[:4]]
 
         def query(delta):
             changed = row[0].copy()

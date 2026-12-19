@@ -80,13 +80,13 @@ Keep the environment above and append these flags to the usual `python run.py` c
 --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
 ```
 
-The checkpoint is loaded once before connecting. Omitting `--neural-checkpoint` preserves the existing client and its dependency set. FP32 is the default neural precision. BF16 casts the transformer below the root while retaining FP32 policy and value heads. Use FP32 on CPUs where BF16 is slow or unavailable.
+The checkpoint is loaded once before connecting. Omitting `--neural-checkpoint` preserves the existing client and its dependency set. FP32 is the default neural precision. BF16 casts the transformer at every depth while retaining FP32 policy and value heads. Use FP32 on CPUs where BF16 is slow or unavailable.
 
 ### One tree for a fixed pool of teams
 
-For each turn, Foul Play enumerates the opponent's possible pairs of reserves. After the leads are known there are six pairs. One revealed reserve leaves three pairs, and two leave one. A fainted reserve always counts as brought. Each compatible pair has equal weight.
+By default, `--neural-samples 4` draws **four total opponent configurations per turn**. With two known leads and six Pokémon on the sheet, Foul Play chooses four of the six possible reserve pairs without replacement. A revealed or fainted reserve must be included. If fewer than four pairs remain, Foul Play covers each pair before repeating one in a new random order. Every draw samples fresh spreads for the living opponents.
 
-Use `--neural-samples-per-bring 3` (the default) to draw three sets of spreads per pair. Each living Pokémon gets an independent draw from Foul Play's existing spread sampler. At the opening this gives 18 draws. Identical teams share one simulation state and keep their combined weight. Each pass through the shuffled schedule uses every draw once. Each simulation keeps its team through all turns, replacements and ranking requests. Lower the flag to 1 for more repeated visits per team.
+Each draw has equal weight. Identical teams share one simulation state and keep their combined weight. Each pass through the shuffled schedule uses every draw once. Each simulation keeps its team through all turns, replacements and ranking requests. To cover every compatible pair a fixed number of times, use `--neural-samples-per-bring` instead of `--neural-samples`. For example, `--neural-samples-per-bring 3` restores the previous 18 opening draws.
 
 Our move statistics, visit counts and widening are shared at the root and after matching observed histories. A child is identified by its parent, our command pair, the player's encoded observation and our legal pairs. The observation is an approximation of the public history, subject to the event limitations below. Each sample retains its opponent actions, scores and weighted simulator transitions. A switch or damage roll from one team cannot be replayed on a different team. The usual Foul Play selector receives one root policy.
 
@@ -94,7 +94,9 @@ Team sampling and search share the turn budget. The engine reduces the in-flight
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters. All root options are eligible. There is no neural root ranking or root evaluation. Below the root, the engine opens `min(legal_count, 64, ceil(sqrt(max(1, visits))))` pairs per side. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+
+Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. Starting at the root, the engine opens `min(legal_count, 64, ceil(sqrt(max(1, visits))))` pairs per side. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 
 The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. At a new leaf it caches the value and the inputs to the policy heads. It generates and scores legal pairs for both sides only when selection needs them on a revisit. Each ranking uses the current legal pairs, including their order and Mega flags. The evaluator precomputes the frozen move embeddings once. The per-decision cache stores up to 4,096 exact observations, including perspective and history. It evicts the least recently used entries individually. A fixed tensor buffer on the inference device avoids keeping old batches alive through individual row views. The encoder handles the whole batch of unique misses. The policy heads process groups of up to 64 observation rows to bound temporary memory. At width 512 its FP32 policy tensors take about 44 KiB per observation, or 176 MiB for 4,096 entries, plus observation keys and bookkeeping.
 
@@ -108,9 +110,20 @@ python -m pytest -q tests
 cargo test --release --locked --manifest-path neural/Cargo.toml
 ```
 
-The Rust parity test feeds the upstream heuristic scores through the adapter one iteration at a time and checks both sides' complete root results against the unmodified engine. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.
+The Rust parity test forces the same opening action pair in both engines and checks both sides' backed-up scores and visits using the upstream heuristic. A separate test reverses the root probabilities and checks the order and widening limits on both sides. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.
 
-## Shared-tree timing check
+## Four configurations with root widening
+
+Both builds searched the same four sampled configurations from the open-team-sheet fixture. We used five-second budgets, batch 64, four CPU threads, a BF16 transformer and FP32 heads on an AMD EPYC 9V74. Each column shows the median of three warmed searches with seeds 0, 1 and 2. Search time includes root inference and excludes team sampling and model loading.
+
+| Shared tree | Simulations | Mean depth | Simulations completing at least two turns |
+|---|---:|---:|---:|
+| All root actions at `349e921` | 2,268 | 1.316 | 686 |
+| Neural root widening and corrected child visit counts | 2,119 | 1.455 | 948 |
+
+On this opening the updated search completed 38% more simulations of at least two turns and 7% fewer simulations overall. Both builds reached a maximum depth of three turns. These measurements cover one CPU position. They do not predict MPS throughput or win rate.
+
+## Earlier shared-tree timing check without root widening
 
 These are single five-second runs on an AMD EPYC 9V74, PyTorch 2.14 CPU, four threads, BF16 encoder and FP32 heads. Both builds were warmed up. We used the open-team-sheet fixture with fixed pools, five possible EV spreads drawn independently per living Pokémon and search seed 0. Timings exclude loading the model and constructing the pool. The four-team rows use the same four teams. The other rows cover all six possible reserve pairs. Results vary across runs and hardware.
 

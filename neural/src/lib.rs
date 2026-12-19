@@ -91,19 +91,21 @@ fn search<'py>(
     }
 
     let combine = shared && worlds.len() > 1;
-    if combine {
-        World::connect(&mut worlds).map_err(PyValueError::new_err)?;
-    }
+    let root_batch = World::root_batch(&worlds, combine).map_err(PyValueError::new_err)?;
+    let mut rows = root_batch.players.len();
+    let mut batches = usize::from(rows > 0);
+    let now = Instant::now();
+    let scores = infer(py, evaluate, root_batch)?;
+    let mut inference = now.elapsed();
+    // The root pass only orders moves. Its value predictions earn no visits.
+    World::install_roots(&mut worlds, combine, &scores[rows..]);
     let mut order = schedule.unwrap_or_else(|| (0..worlds.len()).collect());
     let mut sampler = StdRng::seed_from_u64(seed ^ 0xb377cce5);
     let mut rng = StdRng::seed_from_u64(seed);
     let mut active = Vec::new();
     let mut started = 0;
     let mut depths = [0u32; 7];
-    let mut batches = 0;
-    let mut rows = 0;
     let mut estimate = Duration::ZERO;
-    let mut inference = Duration::ZERO;
     while started < limit || !active.is_empty() {
         let before = Instant::now();
         let mut target = batch_size;

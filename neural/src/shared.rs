@@ -51,6 +51,10 @@ struct Decision {
     children: RefCell<HashMap<Observation, Rc<Decision>>>,
 }
 
+fn pairs(arms: &[MoveNode]) -> Vec<Pair> {
+    arms.iter().map(|a| a.move_choice).collect()
+}
+
 fn copy_order(arms: &[MoveNode]) -> Vec<MoveNode> {
     arms.iter().map(|a| MoveNode::new(a.move_choice)).collect()
 }
@@ -125,37 +129,67 @@ pub struct World {
 }
 
 impl World {
-    pub fn connect(worlds: &mut [Self]) -> Result<(), String> {
+    // Batch our public policy once and each distinct opponent policy once.
+    // Use the engine's root-specific legal pairs, including forced switches.
+    pub fn root_batch(worlds: &[Self], combine: bool) -> Result<Batch, String> {
         let first = &worlds[0];
-        let team = first.start.sides[0].serialize();
-        let root = Rc::new(Decision {
-            arms: OnceCell::from(copy_order(&first.root.options.get().unwrap().s1)),
-            ..Default::default()
-        });
-        for world in worlds {
-            let moves = &world.root.options.get().unwrap().s1;
-            if team != world.start.sides[0].serialize()
-                || !moves.iter().map(|a| a.move_choice).eq(root
-                    .arms
-                    .get()
-                    .unwrap()
-                    .iter()
-                    .map(|a| a.move_choice))
+        let team = combine.then(|| first.start.sides[0].serialize());
+        let ours = &first.root.options.get().unwrap().s1;
+        let mut batch = Batch::default();
+        for (i, world) in worlds.iter().enumerate() {
+            let opts = world.root.options.get().unwrap();
+            let reuse = combine && i > 0;
+            if reuse
+                && (team.as_ref().unwrap() != &world.start.sides[0].serialize()
+                    || !opts
+                        .s1
+                        .iter()
+                        .map(|a| a.move_choice)
+                        .eq(ours.iter().map(|a| a.move_choice)))
             {
                 return Err(
                     "shared search requires identical player teams and root actions".into(),
                 );
             }
-            world.shared = true;
+            let b = world.adapter.project(&world.start, &world.trace, 0)?;
+            for (side, arms) in [&opts.s1, &opts.s2].into_iter().enumerate() {
+                if arms.len() > 1 && !(side == 0 && reuse) {
+                    world.adapter.encode(&b, side as u8, &mut batch);
+                    actions(&mut batch, side, &pairs(arms));
+                }
+            }
+        }
+        Ok(batch)
+    }
+
+    pub fn install_roots(worlds: &mut [Self], combine: bool, mut scores: &[f32]) {
+        let public = combine.then(|| Rc::new(Decision::default()));
+        for world in worlds {
+            // Before any walks start the world owns the only root reference.
+            let opts = Arc::get_mut(&mut world.root)
+                .unwrap()
+                .options
+                .get_mut()
+                .unwrap();
+            if let Some(root) = &public {
+                let order = root
+                    .arms
+                    .get_or_init(|| ranked(&mut pairs(&opts.s1), &mut scores));
+                opts.s1 = copy_order(order);
+            } else {
+                opts.s1 = ranked(&mut pairs(&opts.s1), &mut scores);
+            }
+            opts.s2 = ranked(&mut pairs(&opts.s2), &mut scores);
+            world.shared = combine;
             world.bindings.get_mut().insert(
                 world.root.as_key(),
                 Rc::new(Binding {
-                    public: Some(root.clone()),
+                    public: public.clone(),
                     ..Default::default()
                 }),
             );
         }
-        Ok(())
+        debug_assert!(scores.is_empty());
     }
 
     pub fn combined(worlds: &[Self]) -> ResultRows {
@@ -480,13 +514,30 @@ impl<'a> Walk<'a> {
             // Use the engine's original FPU, widening and UCB on each side,
             // with separate parent counts for public and private decisions.
             let opts = node.options.get().unwrap();
-            let private_n = node.times_visited.load(Ordering::Relaxed) + binding.pending.get();
+            // Upstream counts this walk on entry to a child. The adapter
+            // reserves the outgoing edge only after choosing the moves.
+            let entered = u32::from(!node.root);
+            let private_n =
+                node.times_visited.load(Ordering::Relaxed) + binding.pending.get() + entered;
             let (ours, our_n) = match &binding.public {
-                Some(d) => (d.arms.get().unwrap(), d.visits.get() + d.pending.get()),
+                Some(d) => (
+                    d.arms.get().unwrap(),
+                    d.visits.get() + d.pending.get() + entered,
+                ),
                 None => (&opts.s1, private_n),
             };
-            let i = node.maximize_ucb_for_side(ours, our_n.max(1));
-            let j = node.maximize_ucb_for_side(&opts.s2, private_n.max(1));
+            // Upstream widens only below the root. Pass its UCB routine the
+            // eligible prefix at the root without changing root damage rolls.
+            let select = |arms: &[MoveNode], visits: u32| {
+                let eligible = if node.root {
+                    &arms[..widen_k(visits, arms.len())]
+                } else {
+                    arms
+                };
+                node.maximize_ucb_for_side(eligible, visits.max(1))
+            };
+            let i = select(ours, our_n);
+            let j = select(&opts.s2, private_n);
             let children = &self.world.children;
             let existing = children.get(&(node.as_key(), i, j)).map(|b| b.sample(rng));
             let child = match existing {
@@ -578,7 +629,8 @@ mod tests {
     #[test]
     fn cancellation_releases_all_512_reservations() {
         let mut worlds = [fixture(), fixture()];
-        World::connect(&mut worlds).unwrap();
+        let batch = World::root_batch(&worlds, true).unwrap();
+        World::install_roots(&mut worlds, true, &vec![1.; batch.actions.len() / 5]);
         let w = &worlds[0];
         let binding = w.bindings.borrow()[&w.root.as_key()].clone();
         let public = binding.public.as_ref().unwrap();
@@ -614,9 +666,20 @@ mod tests {
     }
 
     #[test]
-    fn same_search_as_upstream_when_given_upstream_predictions() {
-        let reference = fixture();
-        let adapted = fixture();
+    fn same_search_as_upstream_below_a_forced_root() {
+        // Upstream exposes every root action. Force the same first turn in
+        // both searches so we can check exact parity below it.
+        let mut reference = fixture();
+        let mut adapted = fixture();
+        for w in [&mut reference, &mut adapted] {
+            let opts = Arc::get_mut(&mut w.root)
+                .unwrap()
+                .options
+                .get_mut()
+                .unwrap();
+            opts.s1.truncate(1);
+            opts.s2.truncate(1);
+        }
         let mut state = reference.start.clone();
         let mut path = Vec::new();
         let mut moves = MoveOptions::new();
@@ -667,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn ranking_changes_only_non_root_order_and_cancel_releases_losses() {
+    fn child_ranking_and_cancel_release_losses() {
         let world = fixture();
         let before = world.result();
         let mut rng = StdRng::seed_from_u64(21);

@@ -137,28 +137,37 @@ def sample_state(sample, battle):
     return battle_to_poke_engine_state(sample).to_string(), seen
 
 
-def sample_pool(battle, samples_per_bring):
+def sample_pool(battle, samples_per_bring=None, *, samples=4):
     """Return unique concrete teams and a schedule retaining duplicate draws."""
     from fp.search.main import populate_spreads
 
     reserves = [p for p in battle.opponent.reserve if p.name != "none"]
     required = {i for i, p in enumerate(reserves) if p.revealed or p.hp <= 0}
+    pairs = [
+        pair
+        for pair in combinations(range(len(reserves)), 2)
+        if required.issubset(pair)
+    ]
+    if not pairs:
+        raise ValueError("no compatible four-Pokémon opponent team")
+    # Cover each compatible bring before repeating one. A repeated bring
+    # still gets a fresh spread draw for every living Pokémon.
+    if samples_per_bring is not None:
+        samples = len(pairs) * samples_per_bring
     pool = {}
     schedule = []
-    for pair in combinations(range(len(reserves)), 2):
-        if not required.issubset(pair):
-            continue
-        for _ in range(samples_per_bring):
-            sample = deepcopy(battle)
-            candidates = [p for p in sample.opponent.reserve if p.name != "none"]
-            sample.opponent.reserve = [candidates[i] for i in pair]
-            populate_spreads(sample, len(schedule))
-            sample.opponent.slot_a.lock_moves()
-            sample.opponent.slot_b.lock_moves()
-            state, masks = sample_state(sample, battle)
-            schedule.append(pool.setdefault((state, tuple(masks)), len(pool)))
-    if not pool:
-        raise ValueError("no compatible four-Pokémon opponent team")
+    for i in range(samples):
+        index = i % len(pairs)
+        if index == 0:
+            random.shuffle(pairs)
+        sample = deepcopy(battle)
+        candidates = [p for p in sample.opponent.reserve if p.name != "none"]
+        sample.opponent.reserve = [candidates[j] for j in pairs[index]]
+        populate_spreads(sample, i)
+        sample.opponent.slot_a.lock_moves()
+        sample.opponent.slot_b.lock_moves()
+        state, masks = sample_state(sample, battle)
+        schedule.append(pool.setdefault((state, tuple(masks)), len(pool)))
     states, masks = zip(*pool)
     return list(states), list(masks), schedule
 
@@ -167,7 +176,9 @@ def search_samples(battle):
     model = configured_model()
     start = perf_counter()
     states, masks, schedule = sample_pool(
-        battle, FoulPlayConfig.neural_samples_per_bring
+        battle,
+        FoulPlayConfig.neural_samples_per_bring,
+        samples=FoulPlayConfig.neural_samples,
     )
     ms = max(1, FoulPlayConfig.search_time_ms - int((perf_counter() - start) * 1000))
     result = search(

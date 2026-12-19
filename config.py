@@ -69,11 +69,17 @@ def add_neural_options(parser, *, live):
         raise argparse.ArgumentTypeError("expected a positive sample count")
 
     if live:
-        parser.add_argument(
+        sampling = parser.add_mutually_exclusive_group()
+        sampling.add_argument(
+            "--neural-samples",
+            type=positive_count,
+            default=4,
+            help="Total opponent configurations per turn (default 4)",
+        )
+        sampling.add_argument(
             "--neural-samples-per-bring",
             type=positive_count,
-            default=3,
-            help="Spread draws per compatible opponent reserve pair",
+            help="Override the total and draw this many spreads for every compatible reserve pair",
         )
 
     def batch_size(value):
@@ -120,7 +126,8 @@ class _FoulPlayConfig:
     neural_batch_size: int | str | None = None
     neural_precision: str = "fp32"
     neural_threads: int = 4
-    neural_samples_per_bring: int = 3
+    neural_samples: int = 4
+    neural_samples_per_bring: Optional[int] = None
     search_time_ms: int
     parallelism: int
     run_count: int
@@ -221,6 +228,7 @@ class _FoulPlayConfig:
         self.neural_batch_size = args.neural_batch_size
         self.neural_precision = args.neural_precision
         self.neural_threads = args.neural_threads
+        self.neural_samples = args.neural_samples
         self.neural_samples_per_bring = args.neural_samples_per_bring
         self.websocket_uri = args.websocket_uri
         self.username = args.ps_username
