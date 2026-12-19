@@ -1,4 +1,5 @@
 import logging
+from inspect import signature
 
 import constants
 from data import pokedex
@@ -15,6 +16,7 @@ from poke_engine import (
     Pokemon as PokeEnginePokemon,
     Move as PokeEngineMove,
     calculate_damage,
+    monte_carlo_tree_search_team_preview,
     PokemonIndex,
 )
 
@@ -28,6 +30,10 @@ def check_md_engine():
     state = PokeEngineState(side_one=side)
     restored = PokeEngineState.from_string(state.to_string())
     supported = "critical_hit" in (calculate_damage.__text_signature__ or "")
+    supported = (
+        supported
+        and "progress" in signature(monte_carlo_tree_search_team_preview).parameters
+    )
     if not supported or restored.side_one.pokemon[0].item.lower() != "tatsugirinite":
         raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
 

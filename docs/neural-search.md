@@ -240,14 +240,16 @@ Team sampling and search share the turn budget. The engine reduces the in-flight
 Team preview uses standard Foul Play MCTS in both modes. Once the request and
 team sheets are available, setup and all samples share one `--search-time-ms`
 budget. Usage downloads have up to a third of that time. The bot uses cached
-or default spreads when a source times out. It combines the samples that
-finish on time. If none finish, it uses a short local preview search with the
-same lineup constraints. Very short budgets can overrun by one native block
+or default spreads when a source times out. Each worker reports cumulative
+visits and scores at about 90% of its search time and again before freeing
+the tree. Preview uses the latest report per sample and never counts a visit
+twice. If no worker reports in time, it uses a short local preview search
+with the same lineup constraints. Very short budgets can overrun by one native block
 of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/f7c37319656c177d56f882e7a22ee27c1437f703/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/b4692e5c9c13c9cc20e2aeeea42b469eb74d0a79/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

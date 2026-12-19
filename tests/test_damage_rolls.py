@@ -49,6 +49,51 @@ def matchup(monkeypatch):
     return b
 
 
+def test_blizzard_in_snow_with_rage_powder_or_sand_stream(matchup):
+    b = matchup
+    b.field, b.field_turns_remaining = None, 0
+    b.user.slot_a.active = eleki = Pokemon(
+        "regieleki", 50, "modest", (0, 0, 22, 32, 0, 12)
+    )
+    eleki.item, eleki.ability = "choicespecs", "transistor"
+    eleki.add_move("thunderbolt")
+    b.user.slot_b.active = lass = Pokemon(
+        "froslassmega", 50, "timid", (14, 0, 9, 20, 0, 23)
+    )
+    lass.is_mega, lass.ability = True, "snowwarning"
+    lass.add_move("blizzard")
+    b.opponent.slot_a.active = tea = Pokemon(
+        "sinistcha", 50, "bold", (32, 0, 4, 0, 30, 0)
+    )
+    tea.ability = "hospitality"
+    tea.add_move("ragepowder")
+    b.opponent.slot_b.active = Pokemon("milotic", 50, "modest", (32, 0, 17, 8, 5, 4))
+    b.opponent.reserve[0] = sand = Pokemon(
+        "tyranitarmega", 50, "jolly", (18, 16, 0, 0, 0, 32)
+    )
+    sand.is_mega, sand.ability = True, "sandstream"
+    state = battle_to_poke_engine_state(b)
+
+    def outcomes(response):
+        return generate_instructions(
+            state, "thunderbolt,2,b", "blizzard", response, "none"
+        )
+
+    branches = outcomes("ragepowder")
+    assert sum(x.percentage for x in branches) == pytest.approx(100)
+    for branch in branches:
+        foes = state.apply_instructions(branch).side_two.pokemon
+        assert foes[0].hp == 0
+        assert 0 < foes[1].hp < foes[1].maxhp
+
+    hits = sum(
+        x.percentage
+        for x in outcomes("tyranitarmega")
+        if state.apply_instructions(x).side_two.pokemon[2].hp < sand.hp
+    )
+    assert hits == pytest.approx(70)
+
+
 def test_terrain_damage_and_maxima_api(matchup):
     state = battle_to_poke_engine_state(matchup)
     assert calculate_damage(state, *GLIDE) == [146, 218]

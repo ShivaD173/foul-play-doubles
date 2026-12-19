@@ -1,7 +1,7 @@
 import pickle
 from concurrent.futures import Future
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from poke_engine import Move, Pokemon, Side, SideSlot, State
@@ -36,9 +36,16 @@ def test_preview_budget_includes_setup_and_worker_queue(monkeypatch):
     executor = Mock()
     monkeypatch.setattr(main, "get_search_executor", lambda _: executor)
     pending, done = Future(), Future()
-    done.set_result(native.return_value)
-    executor.submit.side_effect = [pending, done]
-    waits = Mock()
+    done.set_result(None)
+
+    def submit(worker, sender, state, budget_ms, index, filters, deadline):
+        if index == 1:
+            sender.send((native.return_value, True))
+            return done
+        return pending
+
+    executor.submit.side_effect = submit
+    waits = Mock(side_effect=lambda readers, timeout: [r for r in readers if r.poll()])
     monkeypatch.setattr(main, "wait", waits)
 
     assert main.search_team_preview(b) == [(native.return_value, 1.0, 1)]
@@ -46,19 +53,51 @@ def test_preview_budget_includes_setup_and_worker_queue(monkeypatch):
     assert all(0 < call.kwargs["timeout"] <= 0.75 for call in waits.call_args_list)
     first, second = executor.submit.call_args_list
     assert first.args[-1] == second.args[-1] <= 11.0
-    worker, *args = first.args
+    worker, _, *args = first.args
     monkeypatch.setattr(main, "monotonic", lambda: 10.5)
-    worker(*args)
+    worker(MagicMock(), *args)
     assert 400 <= native.call_args.args[-1] <= 500
     monkeypatch.setattr(main, "monotonic", lambda: 11.1)
-    assert worker(*args) is None
+    assert worker(MagicMock(), *args) is None
     native.assert_called_once()
+
+
+def test_preview_keeps_latest_snapshot_per_sample_during_slow_cleanup(monkeypatch):
+    # Both futures are still running at the deadline. One has finished the
+    # search and is freeing its tree, the other has only sent a checkpoint.
+    monkeypatch.setattr(main.FoulPlayConfig, "parallelism", 4, raising=False)
+    monkeypatch.setattr(main, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(
+        main, "wait", lambda readers, timeout: [r for r in readers if r.poll()]
+    )
+    executor = Mock()
+    monkeypatch.setattr(main, "get_search_executor", lambda _: executor)
+    local = Mock(side_effect=AssertionError("must not discard existing searches"))
+    monkeypatch.setattr(main, "get_result_from_teampreview_mcts", local)
+    running = [Future(), Future()]
+
+    def submit(worker, sender, state, budget_ms, index, filters, deadline):
+        running[index].set_running_or_notify_cancel()
+        sender.send((SimpleNamespace(total_visits=900_000), False))
+        if index == 0:
+            sender.send((SimpleNamespace(total_visits=1_000_000), True))
+        return running[index]
+
+    executor.submit.side_effect = submit
+    jobs = [("state", object(), weight) for weight in (0.6, 0.4)]
+    results = main._run_preview_jobs(jobs, 40.0, 30000)
+    assert [(r.total_visits, w, i) for r, w, i in results] == [
+        (1_000_000, 0.6, 0),
+        (900_000, 0.4, 1),
+    ]
+    for task in running:
+        task.set_result(None)
 
 
 def test_cold_preview_uses_one_local_search_without_waiting_forever(monkeypatch):
     monkeypatch.setattr(main.FoulPlayConfig, "parallelism", 1, raising=False)
     monkeypatch.setattr(main, "monotonic", lambda: 10.0)
-    monkeypatch.setattr(main, "wait", Mock())
+    monkeypatch.setattr(main, "wait", Mock(return_value=[]))
     pending = Future()
     executor = Mock()
     executor.submit.return_value = pending
@@ -164,8 +203,20 @@ def test_real_team_preview_mcts_has_one_root_action_per_lineup(restricted):
         )
 
     state = State(side_one=side(), side_two=side(), team_preview=True)
-    result = get_result_from_teampreview_mcts(state.to_string(), 5, 0, filters)
+    reports = []
+    result = get_result_from_teampreview_mcts(
+        state.to_string(),
+        5,
+        0,
+        filters,
+        progress=lambda snapshot, final: reports.append((snapshot, final)),
+    )
     assert result.total_visits > 0
+    assert reports[-1] == (result, True)
+    assert all(
+        not final and 0 < snapshot.total_visits <= result.total_visits
+        for snapshot, final in reports[:-1]
+    )
     for rows in (result.side_one, result.side_two):
         # Inspect the engine's raw actions before selection or coach formatting.
         lineups = set()

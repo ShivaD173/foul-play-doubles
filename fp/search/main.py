@@ -1,7 +1,9 @@
 import logging
 import math
 import random
-from concurrent.futures import wait
+from contextlib import ExitStack
+from multiprocessing import Pipe
+from multiprocessing.connection import wait
 from copy import deepcopy
 from time import monotonic
 
@@ -227,6 +229,7 @@ def get_result_from_teampreview_mcts(
     index: int,
     team_preview_filter: TeamPreviewFilters,
     deadline: float | None = None,
+    progress=None,
 ) -> MctsResult | None:
     poke_engine_state = PokeEngineState.from_string(state)
     if deadline is not None:
@@ -238,6 +241,7 @@ def get_result_from_teampreview_mcts(
         poke_engine_state,
         team_preview_filter,
         search_time_ms,
+        progress=progress,
     )
 
 
@@ -340,45 +344,77 @@ def search_team_preview(battle):
     return results
 
 
+def _preview_worker(sender, state, budget_ms, index, tp_filter, deadline):
+    # ProcessPoolExecutor only delivers a return value after Rust drops the
+    # entire tree. Send cumulative results directly while the tree is alive.
+    def publish(result, finished):
+        try:
+            sender.send((result, finished))
+        except BrokenPipeError:
+            # The parent already used the latest snapshot at its deadline.
+            pass
+
+    with sender:
+        get_result_from_teampreview_mcts(
+            state, budget_ms, index, tp_filter, deadline, progress=publish
+        )
+
+
 def _run_preview_jobs(jobs, deadline, budget_ms):
-    # The native loop checks time every 1,000 visits and must free the tree
-    # before returning. Leave room for that and for transferring the result.
-    block_seconds = 0.012
-    worker_deadline = deadline - block_seconds - budget_ms / 1000 * 0.025
+    # Reserve time for the final block of 1,000 visits and result transport.
+    worker_deadline = deadline - 0.012 - min(0.050, budget_ms / 1000 * 0.025)
+    snapshots = {}
     futures = []
-    if monotonic() < worker_deadline:
-        executor = get_search_executor(FoulPlayConfig.parallelism)
-        for index, (state, tp_filter, _) in enumerate(jobs):
-            futures.append(
-                executor.submit(
-                    get_result_from_teampreview_mcts,
+    pending = {}
+    with ExitStack() as readers:
+        if monotonic() < worker_deadline:
+            executor = get_search_executor(FoulPlayConfig.parallelism)
+            for index, (state, tp_filter, _) in enumerate(jobs):
+                reader, sender = Pipe(duplex=False)
+                readers.enter_context(reader)
+                pending[reader] = index
+                future = executor.submit(
+                    _preview_worker,
+                    sender,
                     state,
                     budget_ms,
                     index,
                     tp_filter,
                     worker_deadline,
                 )
-            )
-        wait(futures, timeout=max(0, deadline - monotonic() - block_seconds))
+                # The executor pickles the sender asynchronously. Keep our copy
+                # open until then, including when a job fails before it starts.
+                future.add_done_callback(lambda _, pipe=sender: pipe.close())
+                futures.append(future)
 
-    # A cold process pool may not start even one job in a short budget.
-    # In that case use one local native block with the same preview filters.
-    backup = None
-    if not any(f.done() and f.result() is not None for f in futures):
+        while pending:
+            remaining = deadline - monotonic() - (0.002 if snapshots else 0.012)
+            ready = wait(pending, timeout=max(0, remaining))
+            if not ready:
+                break
+            for reader in ready:
+                index = pending[reader]
+                try:
+                    result, finished = reader.recv()
+                except EOFError:
+                    # A queued job can expire or raise before the first report.
+                    futures[index].result()
+                    del pending[reader]
+                    continue
+                if result.total_visits:
+                    snapshots[index] = result
+                if finished:
+                    del pending[reader]
+
+        for index in pending.values():
+            futures[index].cancel()
+            if index in snapshots:
+                logger.info("Using latest preview snapshot for sample %s", index)
+
+    if not snapshots:
+        logger.warning("Preview workers missed the deadline, using local preview MCTS")
         state, tp_filter, _ = jobs[0]
         backup = get_result_from_teampreview_mcts(state, 1, 0, tp_filter)
-    if futures:
-        wait(futures, timeout=max(0, deadline - monotonic() - 0.002))
-    results = []
-    for index, future in enumerate(futures):
-        if not future.done():
-            future.cancel()
-            continue
-        result = future.result()
-        if result is not None:
-            results.append((result, jobs[index][2], index))
-    if not results:
-        logger.warning("Preview workers missed the deadline, using local preview MCTS")
         return [(backup, 1.0, 0)]
-    total = sum(weight for _, weight, _ in results)
-    return [(result, weight / total, i) for result, weight, i in results]
+    total = sum(jobs[i][2] for i in snapshots)
+    return [(snapshots[i], jobs[i][2] / total, i) for i in sorted(snapshots)]
