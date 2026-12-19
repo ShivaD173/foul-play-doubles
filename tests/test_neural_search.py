@@ -387,18 +387,20 @@ def test_pool_preserves_draw_weights_and_known_reserves(turn_battle):
         neural.sample_pool(observed, 3)
 
 
-def test_neural_worker_death_keeps_battle_search_available(monkeypatch, turn_battle):
+def test_neural_worker_death_propagates_without_standard_mcts(monkeypatch, turn_battle):
     monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", "unreachable.pt")
     monkeypatch.setattr(FoulPlayConfig, "neural_device", "mps")
-    monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
     monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 50, raising=False)
+    monkeypatch.setattr(
+        main, "get_search_executor", lambda _: pytest.fail("Unexpected standard MCTS")
+    )
     try:
         # Simulate a native process exit without causing an actual memory fault.
         with pytest.raises(BrokenProcessPool):
             get_neural_executor().submit(os._exit, 11).result(timeout=20)
-        choice = main.find_best_move(turn_battle)
-        assert FoulPlayConfig.neural_checkpoint is None
-        assert len(choice) == len(main.find_best_move(turn_battle)) == 2
+        with pytest.raises(BrokenProcessPool):
+            main.find_best_move(turn_battle)
+        assert FoulPlayConfig.neural_checkpoint == "unreachable.pt"
     finally:
         shutdown_search_executor()
 
