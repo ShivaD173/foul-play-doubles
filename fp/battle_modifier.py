@@ -319,6 +319,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
         slot.active.boosts.clear()
 
         # reset the volatile statuses of the pokemon being replaced
+        slot.active.disabled_move = None
         slot.active.volatile_statuses.clear()
         slot.active.volatile_status_durations.clear()
 
@@ -1133,6 +1134,16 @@ def start_volatile_status(battle, split_msg):
         )
         pkmn.volatile_statuses.append(volatile_status)
 
+    if volatile_status == "disable":
+        # The next request can reorder moves or temporarily replace them
+        # with Struggle, so remember the name instead of the current index.
+        pkmn.disabled_move = (
+            normalize_name(split_msg[4])
+            if len(split_msg) > 4
+            else slot.last_used_move.move
+        )
+        pkmn.volatile_status_durations["disable"] = 0
+
     if volatile_status == constants.SUBSTITUTE:
         if len(split_msg) >= 5 and split_msg[4] == "[from] move: Shed Tail":
             verbose(
@@ -1195,6 +1206,8 @@ def end_volatile_status(battle, split_msg):
     _, _, _, pkmn = get_side_slot_active(battle, split_msg)
 
     volatile_status = normalize_name(split_msg[3].split(":")[-1])
+    if volatile_status == "disable":
+        pkmn.disabled_move = None
     if volatile_status == constants.SUBSTITUTE:
         verbose("Substitute ended for {}".format(pkmn.name))
         pkmn.substitute_hit = False
@@ -2147,6 +2160,8 @@ def upkeep(battle, _):
             )
 
         pkmn = slot.active
+        if "disable" in pkmn.volatile_statuses:
+            pkmn.volatile_status_durations["disable"] += 1
         if constants.YAWN in pkmn.volatile_statuses:
             previous_duration = pkmn.volatile_status_durations[constants.YAWN]
             if previous_duration == 0:

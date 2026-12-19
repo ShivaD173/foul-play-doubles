@@ -199,6 +199,19 @@ def slot_to_poke_engine_slot(
                     )
                 )
 
+    volatiles = set(slot.active.volatile_statuses)
+    disable_turns = 0
+    if "disable" in volatiles:
+        # The simulator removes both flags together when Disable expires.
+        # A temporary Struggle-only menu has no corresponding move index.
+        for index, move in enumerate(slot.active.moves[:4]):
+            if move.name == slot.active.disabled_move:
+                volatiles.add(f"disable{index}")
+                disable_turns = min(3, slot.active.volatile_status_durations["disable"])
+                break
+        else:
+            volatiles.remove("disable")
+
     return PokeEngineSideSlot(
         active_index=active_index,
         baton_passing=slot.baton_passing,
@@ -208,9 +221,10 @@ def slot_to_poke_engine_slot(
         force_switch=force_switch,
         force_trapped=slot.trapped,
         slow_uturn_move=stayed_in_on_switchout_move,
-        volatile_statuses=set(slot.active.volatile_statuses),
+        volatile_statuses=volatiles,
         volatile_status_durations=PokeEngineVolatileStatusDurations(
             confusion=slot.active.volatile_status_durations[constants.CONFUSION],
+            disable=disable_turns,
             lockedmove=slot.active.volatile_status_durations[constants.LOCKED_MOVE],
             protect=slot.active.volatile_status_durations[constants.PROTECT],
             encore=slot.active.volatile_status_durations["encore"],

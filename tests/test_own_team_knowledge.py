@@ -371,3 +371,37 @@ def test_two_known_stones_on_opposing_teams_can_legitimately_cache_both(monkeypa
     monkeypatch.setattr(manager, "_initialize", lambda *args: None)
     manager.initialize("gen9championsvgc2026regmc", b)
     assert requested == [{"raichu", "raichumegax", "raichumegay"}]
+
+
+def test_cursed_body_tracks_the_actual_move_across_requests():
+    from fp.battle_modifier import update_battle
+    from fp.search.main import get_result_from_mcts
+
+    b = live_battle()
+    b.user.name, b.opponent.name = "p1", "p2"
+    update_battle(
+        b,
+        "|-start|p1a: Sparky|Disable|Zap Cannon|[from] ability: Cursed Body|[of] p2a: Froslass\n"
+        '|upkeep\n|upkeep\n|upkeep\n|request|{"rqid":4,"wait":true}',
+    )
+    raichu = b.user.slot_a.active
+    # The server can rebuild the request menu in a different order.
+    raichu.moves.reverse()
+    state = battle_to_poke_engine_state(b)
+    slot = state.side_one.slot_a
+    assert slot.volatile_statuses == {"disable", "disable1"}
+    assert slot.volatile_status_durations.disable == 3
+    # Expiry on the first simulated turn used to panic in get_disable_index_volatile.
+    result = get_result_from_mcts(state.to_string(), 5, 0)
+    assert result.total_visits > 0
+    assert not any(a.move_choice[0].startswith("zapcannon") for a in result.side_one)
+
+    raichu.moves.clear()
+    raichu.add_move("struggle")
+    assert (
+        "disable"
+        not in battle_to_poke_engine_state(b).side_one.slot_a.volatile_statuses
+    )
+    update_battle(b, '|-end|p1a: Sparky|Disable\n|request|{"rqid":5,"wait":true}')
+    assert raichu.disabled_move is None
+    assert "disable" not in raichu.volatile_statuses

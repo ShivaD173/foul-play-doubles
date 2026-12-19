@@ -707,6 +707,7 @@ class Pokemon:
         self.reviving = False
         self.moves = []
         self.status = None
+        self.disabled_move = None
         self.volatile_statuses = []
         self.volatile_status_durations = defaultdict(lambda: 0)
         self.boosts = defaultdict(lambda: 0)
