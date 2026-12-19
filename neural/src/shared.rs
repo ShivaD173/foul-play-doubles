@@ -1,6 +1,6 @@
 // Compile the pinned engine's actual shared-tree implementation in this
 // module so the batching adapter can call its private search primitives.
-include!("../../../poke-engine-doubles/src/mcts_threaded.rs");
+include!("../../.build/poke-engine-doubles/src/mcts_threaded.rs");
 
 use crate::observe::{code, Adapter, Batch, Trace};
 use poke_engine::state::SlotReference;

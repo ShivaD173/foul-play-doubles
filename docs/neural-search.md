@@ -1,9 +1,26 @@
 # Neural scoring in Foul Play doubles
 
-This optional integration targets Gen 9 Champions VGC 2026 Reg M-C with open team sheets. Foul Play runs the battle, chooses the team at preview, samples the opponent's reserves and spreads, and searches one shared decision tree. The model supplies two predictions during turn search.
+This optional integration targets Gen 9 Champions VGC 2026 Reg M-D and M-C with open team sheets. Foul Play runs the battle, chooses the team at preview, samples the opponent's reserves and spreads, and searches one shared decision tree. The model supplies two predictions during turn search.
 
 - Each side's probability for a legal command pair is P(A) × P(B given A), including targets, switches and conditional Mega choices. This orders the options for progressive widening.
 - The player's predicted value at a nonterminal leaf gives a reward of `clamp((value + 1) / 2, 0, 1)`. Foul Play supplies terminal results and backs up complementary scores.
+
+## Regulation M-D
+
+Use `--pokemon-format gen9championsvgc2026regmdbo3` for live best-of-three games. The format parser also accepts `gen9championsvgc2026regmd`. The live room loop still expects a best-of-three room. When M-D usage reports for the previous two months are unavailable (HTTP 404), the sampler uses its default Champions spreads with the known team sheet natures.
+
+For an existing installation, activate the environment and rebuild once.
+
+```sh
+source .venv/bin/activate
+make neural
+```
+
+The build extracts the pinned engine revision from the sibling Git repository into `.build/poke-engine-doubles` and applies [the Champions patch](../patches/champions-md.patch) there. Both `poke_engine` and `fp_neural` use that copy. The sibling working tree stays untouched. Run `make prepare-engine` first if building directly with Cargo on a fresh checkout.
+
+The [Showdown M-D reference](https://github.com/smogon/pokemon-showdown/tree/71f3f3178ae50583272f9686a29c6c3a877f3e6f/data/mods/champions) includes Special Order on all three forms of Mega Tatsugiri. It gives the user one Special Attack stage on Mega Evolution and subsequent entries. The simulator handles the boost. For live updates, the client reads Showdown's boost event once. The M-C checkpoint has no Special Order token, so the encoder leaves that ability ID empty and passes the Mega species, current stats and actual boost stages. This update uses the existing weights.
+
+To compare roster and item IDs, Mega abilities and stats with the reference, set `SHOWDOWN_MD_SIM` to that revision's built `dist/sim` directory and run `python -m pytest -q tests/test_regulation_md.py`. The comparison checks representation and transformations. It cannot establish the accuracy of every move and item interaction or the checkpoint's strength in M-D.
 
 ## Build
 
@@ -108,7 +125,7 @@ The following flags reproduce the previous search settings.
 
 ## Use with the client
 
-Keep the environment above and append these flags to the usual `python run.py` command for `--pokemon-format gen9championsvgc2026regmc` or its best-of-three variant.
+Keep the environment above and append these flags to the usual `python run.py` command for `--pokemon-format gen9championsvgc2026regmdbo3`.
 
 ```sh
 --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
@@ -143,6 +160,7 @@ The serialized state lacks a complete event log. History starts empty and captur
 python -m pip install pytest==8.3.3
 python -m pytest -q tests
 cargo test --release --locked --manifest-path neural/Cargo.toml
+cargo test --release --locked --features mega --manifest-path .build/poke-engine-doubles/Cargo.toml
 ```
 
 The Rust parity test forces the same opening action pair in both engines and checks both sides' backed-up scores and visits using the upstream heuristic. A separate test reverses the root probabilities and checks the order and widening limits on both sides. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.

@@ -56,7 +56,13 @@ fn set(p: &Pokemon) -> Result<team::MonSet, String> {
         species,
         moves,
         item: id(1, p.item.to_string(), lookup::item)?,
-        ability: id(2, p.ability.to_string(), lookup::ability)?,
+        // The M-C checkpoint predates Special Order. Use its empty token
+        // while keeping the actual Mega species, stats and boost stages.
+        ability: if p.ability == poke_engine::engine::abilities::Abilities::SPECIALORDER {
+            0
+        } else {
+            id(2, p.ability.to_string(), lookup::ability)?
+        },
         nature: Nature::neutral(),
         stat_points: [0; 6],
         ivs: [31; 6],
@@ -196,6 +202,10 @@ fn update_mon(m: &mut Mon, p: &Pokemon, seen: bool) {
     .map(|v| v.max(0) as u16);
     for (i, j) in MOVES.iter().enumerate() {
         m.pp[i] = m.pp[i].min(p.moves[j].pp.max(0) as u8);
+    }
+    // build_mon substitutes the species default (Commander) for ID zero.
+    if p.ability == poke_engine::engine::abilities::Abilities::SPECIALORDER {
+        m.ability = 0;
     }
     m.mega.active = p.mega_evolved;
     m.status = match p.status {
@@ -364,6 +374,18 @@ impl Adapter {
                     engine::state::PokemonVolatileStatus as V, state::SlotReference as S,
                 };
                 let has = |v| slot.volatile_statuses.contains(&v);
+                if has(V::COMMANDING) {
+                    m.flags.set(mon_flags::COMMANDING);
+                }
+                if has(V::COMMANDED) {
+                    m.flags.set(mon_flags::COMMANDED);
+                    use poke_engine::pokemon::PokemonName as Name;
+                    match side.pokemon.pkmn[out.active[1 - k] as usize].id {
+                        Name::TATSUGIRIDROOPY => m.flags.set(mon_flags::COMMANDED_DROOPY),
+                        Name::TATSUGIRISTRETCHY => m.flags.set(mon_flags::COMMANDED_STRETCHY),
+                        _ => (),
+                    }
+                }
                 let d = &slot.volatile_status_durations;
                 m.taunt_turns = turns(d.taunt).max(has(V::TAUNT) as u8);
                 m.encore_turns = turns(d.encore).max(has(V::ENCORE) as u8);
@@ -463,6 +485,34 @@ pub fn code(m: MoveChoice, side: usize, slot: usize) -> [i32; 2] {
 mod tests {
     use super::*;
     use poke_engine::state::{PokemonIndex, SideReference as S, SlotReference as L};
+
+    #[test]
+    fn special_order_keeps_actual_mega_stats_and_stage_without_commander() {
+        use poke_engine::engine::abilities::Abilities;
+        use poke_engine::engine::items::Items;
+        use poke_engine::pokemon::PokemonName;
+        let mut state = State::deserialize(include_str!("../opening.state").trim());
+        let p = &mut state.sides[0].pokemon.pkmn[0];
+        p.id = PokemonName::TATSUGIRI;
+        p.ability = Abilities::COMMANDER;
+        p.item = Items::TATSUGIRINITE;
+        let adapter = Adapter::new(&state, 1).unwrap();
+        let p = &mut state.sides[0].pokemon.pkmn[0];
+        p.id = PokemonName::TATSUGIRICURLYMEGA;
+        p.ability = Abilities::SPECIALORDER;
+        p.special_attack = 187;
+        p.mega_evolved = true;
+        state.sides[0].slot_a.special_attack_boost = 1;
+        let b = adapter
+            .project(&state, &Trace::root(&state, [0, 0]), 1)
+            .unwrap();
+        let mon = &b.sides[0].mons[0];
+        assert_eq!(mon.species, lookup::species("TATSUGIRICURLYMEGA").unwrap());
+        assert_eq!(mon.ability, 0);
+        assert_eq!(mon.stats[2], 187);
+        assert_eq!(mon.boosts[2], 1);
+        assert!(mon.mega.active);
+    }
 
     #[test]
     fn slot_targets_and_gimmicks() {

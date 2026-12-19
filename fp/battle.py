@@ -754,6 +754,14 @@ class Pokemon:
 
         new_pokemon = Pokemon.from_switch_string(new_forme_switch_string)
         self.name = new_pokemon.name
+        # Showdown sends detailschange before -mega. The new ability can be
+        # silent, while its stat changes always arrive as separate events.
+        form = pokedex[self.name]
+        if any(
+            part.startswith("Mega") for part in form.get("forme", "").split("-")
+        ) and form.get("requiredItem"):
+            self.ability = normalize_name(form["abilities"]["0"])
+            self.original_ability = None
         self.hp = int(current_hp_percentage * self.max_hp)
         self.base_stats = new_pokemon.base_stats
         self.stats = calculate_stats(

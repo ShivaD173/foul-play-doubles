@@ -929,6 +929,13 @@ def setboost(battle, split_msg):
     logger.info("Set {}'s {} boost to {}".format(pkmn.name, stat, amount))
 
 
+def copy_boost(battle, split_msg):
+    # |-copyboost|recipient|source|[from] ability: Costar
+    target = get_pkmn_from_split_msg(battle, split_msg)
+    source = get_pkmn_from_split_msg(battle, ["", "", split_msg[3]])
+    target.boosts = source.boosts.copy()
+
+
 def boost(battle, split_msg):
     _, _, _, pkmn = get_side_slot_active(battle, split_msg)
 
@@ -3324,6 +3331,7 @@ def process_battle_updates(battle: Battle):
             "-sethp": sethp,
             "move": move,
             "-setboost": setboost,
+            "-copyboost": copy_boost,
             "-boost": boost,
             "-unboost": unboost,
             "-status": status,

@@ -14,3 +14,4 @@ data/smogon_stats_cache
 .venv/
 
 /neural/target/
+/.build/

@@ -1,0 +1,78 @@
+{
+    "appleacid": {
+        "basePower": 90
+    },
+    "beakblast": {
+        "basePower": 120
+    },
+    "bonerush": {
+        "basePower": 30
+    },
+    "clangoroussoul": {
+        "accuracy": true
+    },
+    "crabhammer": {
+        "accuracy": 95
+    },
+    "firelash": {
+        "basePower": 90
+    },
+    "firstimpression": {
+        "basePower": 100
+    },
+    "frostbreath": {
+        "accuracy": 100
+    },
+    "gravapple": {
+        "basePower": 90
+    },
+    "infernalparade": {
+        "basePower": 65
+    },
+    "makeitrain": {
+        "accuracy": 95
+    },
+    "metalsound": {
+        "accuracy": 100
+    },
+    "meteorassault": {
+        "basePower": 170
+    },
+    "mountaingale": {
+        "basePower": 120
+    },
+    "nightdaze": {
+        "basePower": 90
+    },
+    "psyshieldbash": {
+        "basePower": 90
+    },
+    "rockslide": {
+        "accuracy": 95,
+        "secondary": {
+            "chance": 20,
+            "volatileStatus": "flinch"
+        }
+    },
+    "screech": {
+        "accuracy": 100
+    },
+    "slash": {
+        "basePower": 80
+    },
+    "snipeshot": {
+        "basePower": 85
+    },
+    "spiritshackle": {
+        "basePower": 90
+    },
+    "steelwing": {
+        "accuracy": 100
+    },
+    "syrupbomb": {
+        "accuracy": 90
+    },
+    "tropkick": {
+        "basePower": 85
+    }
+}

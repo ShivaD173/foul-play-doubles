@@ -146,6 +146,11 @@ def undo_physical_special_split():
 
 
 def apply_mods(game_mode):
+    if "champions" in game_mode:
+        with open(os.path.join(PWD, "champions_move_mods.json")) as f:
+            for move, changes in json.load(f).items():
+                all_move_json[move].update(changes)
+        return
     if "gen1" in game_mode:
         apply_gen_1_mods()
     if "gen2" in game_mode:

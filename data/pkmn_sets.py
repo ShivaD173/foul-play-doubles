@@ -188,12 +188,14 @@ class _SmogonSets:
         base = normalize_name(info.get("baseSpecies", name))
         names = {name, base}
         # A known regional/alternate forme cannot choose another forme's Mega.
-        if name != base:
-            return names
         for forme in pokedex[base].get("otherFormes", []):
             forme = normalize_name(forme)
             data = pokedex.get(forme, {})
-            if not data.get("forme", "").lower().startswith("mega"):
+            if normalize_name(data.get("battleOnly", base)) != name:
+                continue
+            if not any(
+                part.startswith("Mega") for part in data.get("forme", "").split("-")
+            ):
                 continue
             required_item = normalize_name(data.get("requiredItem", ""))
             required_move = normalize_name(data.get("requiredMove", ""))
@@ -220,6 +222,11 @@ class _SmogonSets:
                         month_delta=2,
                     )
                 )
+            if r.status_code == 404 and "gen9championsvgc2026regmd" in cache_file_name:
+                # The new regulation can go live before its first monthly report.
+                logger.warning("M-D usage unavailable, using default Champions spreads")
+                return {}
+            r.raise_for_status()
             infos = r.json()["data"]
             with open(cache_file, "w") as f:
                 json.dump(infos, f)

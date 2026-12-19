@@ -21,6 +21,16 @@ from poke_engine import (
 logger = logging.getLogger(__name__)
 
 
+def check_md_engine():
+    # Older builds silently replace unrecognized stones with UNKNOWNITEM.
+    lead = PokeEnginePokemon(id="tatsugiri", item="tatsugirinite", ability="commander")
+    side = PokeEngineSide(pokemon=[lead] + [PokeEnginePokemon() for _ in range(5)])
+    state = PokeEngineState(side_one=side)
+    restored = PokeEngineState.from_string(state.to_string())
+    if restored.side_one.pokemon[0].item.lower() != "tatsugirinite":
+        raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
+
+
 WEATHERS = {
     None: PokeEngineWeather.NONE,
     "none": PokeEngineWeather.NONE,

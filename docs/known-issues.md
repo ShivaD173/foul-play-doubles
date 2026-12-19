@@ -1,7 +1,6 @@
 # Remaining Champions issues and integration work
 
-Target: **[Gen 9 Champions] VGC 2026 Reg M-C**, ID
-`gen9championsvgc2026regmc`, Showdown mod `champions`.
+The neural client targets [Champions VGC 2026 Reg M-D](neural-search.md#regulation-m-d) and still accepts M-C. The mechanics inventory below describes the original M-C build. The M-D build applies additional changes during setup.
 
 ## Engine mechanics
 
@@ -19,28 +18,22 @@ reference and test instructions are in the
 In particular, Make It Rain's **95% accuracy and -2 SpA drop are correct for
 Champions**. The earlier review used the wrong format for that finding.
 
+### M-D coverage
+
+The M-D build recognizes all item IDs in the tested Champions dex. Some pre-existing items, including Eject Button, Quick Claw and Red Card, are visible to the model but still lack dedicated effect handlers in the simulator. Costar copies stat stages. Copying critical-hit volatiles is incomplete. The existing checkpoint sees Special Order's boost and Mega species with a blank ability ID.
+
 ## Unfixed client issues
 
 These are source findings/integration limitations, not claims of completed
 end-to-end tests against a live Champions server.
 
-### Published engine dependency does not include the local fixes
+### Champions requires the local engine build
 
-[requirements.txt](../requirements.txt) installs `poke-engine-doubles==0.0.7`
-from PyPI with the `terastallization` feature. Merely pushing changes to the
-engine fork does not change that package. Champions needs Mega Evolution
-support, and the patched engine must be installed explicitly. With both
-repositories checked out beside each other, activate this client's virtual
-environment and run from the client repository:
-
-```sh
-pip install --force-reinstall --no-cache-dir ../poke-engine-doubles/poke-engine-py \
-  --config-settings="build-args=--features poke-engine/mega --no-default-features"
-```
-
-Reinstalling the existing requirements afterward replaces this build. A durable
-deployment still needs a pinned engine commit/build or a released patched
-package and corresponding dependency changes.
+The PyPI package in `requirements.txt` uses Tera and lacks the Champions patch.
+Use [the sibling checkouts and build instructions](neural-search.md#build).
+Running `make neural` installs both native extensions with the same patched
+engine. Installing the unpatched sibling extension afterwards would make
+preview and neural search use different mechanics.
 
 ### Accuracy/evasion stages are discarded (original finding 20)
 

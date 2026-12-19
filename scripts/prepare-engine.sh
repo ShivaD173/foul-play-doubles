@@ -1,0 +1,20 @@
+#!/bin/sh
+# Build both Python extensions from exactly the same engine sources. Leave the
+# user's sibling checkout (including uncommitted work) untouched.
+set -eu
+cd "$(dirname "$0")/.."
+engine=../poke-engine-doubles
+rev=bd4d27c97dc41f32f0a83444cd7eb6907b366781
+out=.build/poke-engine-doubles
+mkdir -p .build
+stage=$(mktemp -d .build/engine.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+git -C "$engine" archive "$rev" Cargo.toml Cargo.lock LICENSE src tests poke-engine-py > "$stage/source.tar"
+tar -xf "$stage/source.tar" -C "$stage"
+git apply --directory="$stage" patches/champions-md.patch
+mkdir -p "$out"
+# Retain Cargo's target directory between builds.
+for entry in Cargo.toml Cargo.lock LICENSE src tests poke-engine-py; do
+    mv "$out/$entry" "$stage/old-$entry" 2>/dev/null || test ! -e "$out/$entry"
+    mv "$stage/$entry" "$out/"
+done

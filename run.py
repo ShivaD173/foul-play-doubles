@@ -46,6 +46,10 @@ async def run_foul_play():
     FoulPlayConfig.configure()
     init_logging(FoulPlayConfig.log_level, FoulPlayConfig.log_to_file)
     apply_mods(FoulPlayConfig.pokemon_format)
+    if FoulPlayConfig.pokemon_format.removesuffix("bo3") == "gen9championsvgc2026regmd":
+        from fp.search.poke_engine_helpers import check_md_engine
+
+        check_md_engine()
     if FoulPlayConfig.neural_checkpoint:
         # Validate the optional dependencies and load once before connecting.
         from fp.search.neural import warmup_live_search

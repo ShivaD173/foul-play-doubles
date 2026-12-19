@@ -274,8 +274,11 @@ class _FoulPlayConfig:
         add_neural_options(parser, live=True)
         args = parser.parse_args()
         if args.neural_checkpoint:
-            if not args.pokemon_format.startswith("gen9championsvgc2026regmc"):
-                parser.error("neural search currently supports Champions Reg M-C")
+            if args.pokemon_format.removesuffix("bo3") not in {
+                "gen9championsvgc2026regmc",
+                "gen9championsvgc2026regmd",
+            }:
+                parser.error("neural search supports Champions Reg M-C and M-D")
             if args.neural_threads < 1 or args.search_time_ms < 1:
                 parser.error("neural threads and search time must be positive")
         self.neural_checkpoint = args.neural_checkpoint

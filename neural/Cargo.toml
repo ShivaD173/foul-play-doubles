@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 engine-core = { path = "../../openVGCengine/crates/engine-core" }
 engine-data = { path = "../../openVGCengine/crates/engine-data" }
-poke-engine = { path = "../../poke-engine-doubles", features = ["mega"] }
+poke-engine = { path = "../.build/poke-engine-doubles", features = ["mega"] }
 dashmap = "6.1"
 mimalloc = { version = "0.1", default-features = false }
 rand = "0.9"
