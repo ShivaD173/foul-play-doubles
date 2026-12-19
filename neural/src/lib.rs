@@ -10,6 +10,10 @@ use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use shared::{Request, SearchPolicy, Walk, World};
 use std::time::{Duration, Instant};
 
+// poke_engine's Python extension already embeds mimalloc. On macOS both
+// copies would use the same fixed TLS slots (108/109) for independent heaps.
+// Keep fp_neural on Rust's system allocator there, including on worker threads.
+#[cfg(not(any(target_os = "macos", feature = "system_allocator")))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

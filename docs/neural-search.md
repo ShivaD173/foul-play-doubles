@@ -27,6 +27,8 @@ git -C ../openVGCengine checkout --detach a9e49278984edfa49e796c4dac292ff9c6e25f
 
 For Python dependencies alone, run `python -m pip install --group neural` in the activated environment. Installing `requirements.txt` afterwards can replace the Mega extension with the PyPI Tera build.
 
+On macOS, `fp_neural` uses the system allocator. The separate `poke_engine` extension already embeds mimalloc, which uses fixed thread-local slots on macOS. Loading two copies can corrupt allocations when both extensions process a position on the same thread. If you built before this change, activate the virtual environment and run `make neural` once after pulling. The model and search flags stay the same.
+
 If macOS reports `mis-aligned LINKEDIT string pool` while importing a compiled extension, activate this checkout's virtual environment and rerun `make neural`. On macOS the target disables [Rust's affected symbol stripping step](https://github.com/rust-lang/rust/issues/157750) while keeping release optimizations. It checks that Python can load all three extensions. To rebuild just `fp_neural` manually, run this from the repository root.
 
 ```sh

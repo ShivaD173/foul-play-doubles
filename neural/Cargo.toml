@@ -23,6 +23,8 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 mcts_stats = []
+# Exercise the macOS allocator path on other platforms.
+system_allocator = []
 extension-module = ["pyo3/extension-module"]
 
 [profile.release]

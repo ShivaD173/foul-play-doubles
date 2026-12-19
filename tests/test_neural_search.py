@@ -303,6 +303,41 @@ def test_shared_schedule_and_large_batches(native):
             run(iterations=3, schedule=schedule)
 
 
+def _threaded_state_roundtrip():
+    """Warm up on the main thread, then use both extensions on one fresh thread."""
+    import fp_neural
+    import numpy as np
+
+    def predict(*args):
+        return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    def search(states):
+        return fp_neural.search(
+            states, predict, milliseconds=0, iterations=16, batch_size=256
+        )["simulations"]
+
+    def turn():
+        states = [
+            main.PokeEngineState.from_string(OPENING).to_string() for _ in range(4)
+        ]
+        return search(states)
+
+    search([OPENING])
+    with ThreadPoolExecutor(1) as worker:
+        return [worker.submit(turn).result() for _ in range(3)]
+
+
+def test_native_allocators_on_same_thread(native):
+    # Run in a child so a macOS allocator regression fails just this test.
+    try:
+        result = (
+            get_neural_executor().submit(_threaded_state_roundtrip).result(timeout=30)
+        )
+        assert result == [16, 16, 16]
+    finally:
+        shutdown_search_executor()
+
+
 def test_invalid_predictions_and_budgets(native):
     import numpy as np
 
