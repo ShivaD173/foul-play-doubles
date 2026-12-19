@@ -2,6 +2,8 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import pytest
 
 from config import FoulPlayConfig, NeuralSearchOptions, add_neural_options
 from fp.search import main
+from fp.search.executor import get_neural_executor, shutdown_search_executor
 from fp.search.helpers import format_decision
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 from tests.test_open_team_sheets import loaded_battle, PokemonSpread, EVS, SmogonSets
@@ -349,8 +352,25 @@ def test_pool_preserves_draw_weights_and_known_reserves(turn_battle):
         neural.sample_pool(observed, 3)
 
 
+def test_neural_worker_death_keeps_battle_search_available(monkeypatch, turn_battle):
+    monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", "unreachable.pt")
+    monkeypatch.setattr(FoulPlayConfig, "neural_device", "mps")
+    monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
+    monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 50, raising=False)
+    try:
+        # Simulate a native process exit without causing an actual memory fault.
+        with pytest.raises(BrokenProcessPool):
+            get_neural_executor().submit(os._exit, 11).result(timeout=20)
+        choice = main.find_best_move(turn_battle)
+        assert FoulPlayConfig.neural_checkpoint is None
+        assert len(choice) == len(main.find_best_move(turn_battle)) == 2
+    finally:
+        shutdown_search_executor()
+
+
+@pytest.mark.parametrize("device", ["cpu", "auto"])
 def test_shared_pool_uses_foul_play_selection_and_legal_moves(
-    native, monkeypatch, turn_battle
+    native, monkeypatch, turn_battle, device
 ):
     pytest.importorskip("vgc_engine")
     pytest.importorskip("vgc_trainer")
@@ -361,6 +381,7 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
     if not path.exists():
         pytest.skip("release checkpoint not installed")
     monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", str(path))
+    monkeypatch.setattr(FoulPlayConfig, "neural_device", device)
     monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
     monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
     settings = NeuralSearchOptions(0.35, 0.30, 8, 2, 256)
@@ -379,11 +400,21 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
     monkeypatch.setattr(main, "select_move_from_mcts_results", record)
     original_threads = torch.get_num_threads()
     try:
-        choice = main.find_best_move(battle)
-        assert neural.configured_model() is neural.configured_model()
-        assert neural.configured_model().batch_size == 8
-        assert neural.configured_model().search_options == settings
+        neural.load_model.cache_clear()
+        neural.warmup_live_search()
+        if device == "cpu":
+            choice = main.find_best_move(battle)
+            assert neural.configured_model() is neural.configured_model()
+            assert neural.configured_model().batch_size == 8
+            assert neural.configured_model().search_options == settings
+        else:
+            # Exercise the same dispatch as run.py, including result pickling.
+            with ThreadPoolExecutor(1) as dispatch:
+                choice = dispatch.submit(main.find_best_move, battle).result(timeout=30)
+            assert neural.load_model.cache_info().currsize == 0
+            assert FoulPlayConfig.neural_checkpoint == str(path)
     finally:
+        shutdown_search_executor()
         neural.load_model.cache_clear()
         torch.set_num_threads(original_threads)
     assert len(captured) == 1

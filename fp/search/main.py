@@ -1,6 +1,8 @@
 import logging
 import random
+from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
+from time import perf_counter
 
 from poke_engine import TeamPreviewFilters
 from fp.search.team_preview import TeamPreviewFilterSide, team_preview_options
@@ -215,14 +217,28 @@ def collect_mcts_results(futures):
 
 
 def find_best_move(battle):
+    search_time_per_battle = FoulPlayConfig.search_time_ms
     if FoulPlayConfig.neural_checkpoint:
         from fp.search.neural import search_samples
 
-        return select_move_from_mcts_results(search_samples(battle))
+        started = perf_counter()
+        try:
+            results = search_samples(battle)
+        except BrokenProcessPool:
+            # A native fault cannot be caught inside the failing process.
+            # Keep the connection and use the independent preview/battle pool.
+            logger.error(
+                "Neural worker exited unexpectedly. Using standard Foul Play "
+                "MCTS for this turn and subsequent turns until restart."
+            )
+            FoulPlayConfig.neural_checkpoint = None
+            elapsed_ms = int((perf_counter() - started) * 1000)
+            search_time_per_battle = max(1, search_time_per_battle - elapsed_ms)
+        else:
+            return select_move_from_mcts_results(results)
 
     num_teams = 4
     parallelism = FoulPlayConfig.parallelism
-    search_time_per_battle = FoulPlayConfig.search_time_ms
     battles = sample_unrevealed_pkmn(battle, num_teams)
 
     num_battles = len(battles)

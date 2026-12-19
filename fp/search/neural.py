@@ -15,6 +15,7 @@ from time import perf_counter
 from poke_engine import MctsResult, MctsSideResult
 
 from config import FoulPlayConfig, NeuralSearchOptions, add_neural_options
+from fp.search.executor import get_neural_executor
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 
 logger = logging.getLogger(__name__)
@@ -125,16 +126,50 @@ def search(states, model, **budget):
     return result
 
 
-def configured_model():
-    return load_model(
-        FoulPlayConfig.neural_checkpoint,
-        FoulPlayConfig.neural_precision,
-        FoulPlayConfig.neural_threads,
-        FoulPlayConfig.neural_device,
-        FoulPlayConfig.neural_batch_size,
+def _model_options():
+    # Only send model settings to the worker. The client config includes login data.
+    return dict(
+        checkpoint=FoulPlayConfig.neural_checkpoint,
+        precision=FoulPlayConfig.neural_precision,
+        threads=FoulPlayConfig.neural_threads,
+        device=FoulPlayConfig.neural_device,
+        batch_size=FoulPlayConfig.neural_batch_size,
         live=True,
         options=FoulPlayConfig.neural_search_options,
     )
+
+
+def configured_model():
+    return load_model(**_model_options())
+
+
+def _warm_worker(options):
+    model = load_model(**options)
+    return model.device, model.batch_size, model.batch_rates
+
+
+def warmup_live_search():
+    if FoulPlayConfig.neural_device == "cpu":
+        configured_model()
+        return
+    options = _model_options()
+    logger.info("Neural search settings %s", options["options"])
+    logger.info("Warming up dedicated neural worker before connecting")
+    device, size, rates = get_neural_executor().submit(_warm_worker, options).result()
+    if rates:
+        logger.info("Simulations per second by batch size: %s", rates)
+    logger.info(
+        "Neural inference on %s, %s transformer, batch size %s",
+        device,
+        options["precision"],
+        size,
+    )
+
+
+def _live_search(options, states, deadline, **budget):
+    model = load_model(**options)
+    ms = max(1, int((deadline - perf_counter()) * 1000))
+    return model.device, search(states, model, milliseconds=ms, **budget)
 
 
 def sample_state(sample, battle):
@@ -194,23 +229,25 @@ def sample_pool(battle, samples_per_bring=None, *, samples=4):
 
 
 def search_samples(battle):
-    model = configured_model()
-    start = perf_counter()
+    deadline = perf_counter() + FoulPlayConfig.search_time_ms / 1000
     states, masks, schedule = sample_pool(
         battle,
         FoulPlayConfig.neural_samples_per_bring,
         samples=FoulPlayConfig.neural_samples,
     )
-    ms = max(1, FoulPlayConfig.search_time_ms - int((perf_counter() - start) * 1000))
-    result = search(
-        states,
-        model,
+    budget = dict(
         seen=masks,
         schedule=schedule,
         turn=max(1, int(battle.turn)),
         seed=secrets.randbits(64),
-        milliseconds=ms,
     )
+    args = (_model_options(), states, deadline)
+    if FoulPlayConfig.neural_device == "cpu":
+        device, result = _live_search(*args, **budget)
+    else:
+        device, result = (
+            get_neural_executor().submit(_live_search, *args, **budget).result()
+        )
     logger.info(
         "Neural MCTS: %s teams (%s draws), %s iterations, depth counts %s, %.1f ms, "
         "%s shared decisions reused, %s/%s transition hits, %s coalesced rankings, "
@@ -229,7 +266,7 @@ def search_samples(battle):
         result["rows"],
         result["inference_evictions"],
         result["encoder_batches"],
-        model.device,
+        device,
         result["mean_encoder_batch"],
         result["max_encoder_batch"],
     )

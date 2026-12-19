@@ -48,9 +48,9 @@ async def run_foul_play():
     apply_mods(FoulPlayConfig.pokemon_format)
     if FoulPlayConfig.neural_checkpoint:
         # Validate the optional dependencies and load once before connecting.
-        from fp.search.neural import configured_model
+        from fp.search.neural import warmup_live_search
 
-        configured_model()
+        warmup_live_search()
 
     original_pokedex = deepcopy(pokedex)
     original_move_json = deepcopy(all_move_json)

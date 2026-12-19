@@ -1,12 +1,14 @@
 """Keep native-search workers warm between decisions and games."""
 
 import atexit
+import faulthandler
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from threading import Lock
 
 _lock = Lock()
 _executor = None
+_neural_executor = None
 _worker_count = None
 
 
@@ -28,9 +30,26 @@ def get_search_executor(workers: int) -> ProcessPoolExecutor:
         return _executor
 
 
-def shutdown_search_executor():
-    global _executor, _worker_count
+def get_neural_executor() -> ProcessPoolExecutor:
+    # The same process main thread must own both warmup and every live search.
+    # Keep it separate from preview workers, which can be resized or recycled.
+    global _neural_executor
     with _lock:
+        if _neural_executor is None:
+            _neural_executor = ProcessPoolExecutor(
+                max_workers=1,
+                mp_context=get_context("spawn"),
+                initializer=faulthandler.enable,
+            )
+        return _neural_executor
+
+
+def shutdown_search_executor():
+    global _executor, _worker_count, _neural_executor
+    with _lock:
+        if _neural_executor is not None:
+            _neural_executor.shutdown(wait=True, cancel_futures=True)
+            _neural_executor = None
         if _executor is not None:
             _executor.shutdown(wait=True, cancel_futures=True)
             _executor = None
