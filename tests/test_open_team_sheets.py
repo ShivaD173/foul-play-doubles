@@ -39,7 +39,7 @@ MOVES = [
     ["earthquake", "dragonclaw", "rockslide", "protect"],
     ["extremespeed", "dragonclaw", "icespinner", "protect"],
 ]
-EVS = (0, 0, 0, 252, 4, 252)
+EVS = (2, 0, 0, 32, 0, 32)
 
 
 def sheet(natures=NATURES):
@@ -207,7 +207,17 @@ def test_real_champions_open_sheet_matches_native_mcts_state(monkeypatch):
     )
     sampled, _ = get_battles_for_team_preview(b, 1)[0]
     state = battle_to_poke_engine_state(sampled)
-    for native, expected in zip(state.side_two.pokemon, reference["expected"]):
+    for native, expected, stats in zip(
+        state.side_two.pokemon, reference["expected"], reference["stats"], strict=True
+    ):
+        assert [
+            native.maxhp,
+            native.attack,
+            native.defense,
+            native.special_attack,
+            native.special_defense,
+            native.speed,
+        ] == stats
         assert native.nature == normalize_name(expected["nature"])
         assert native.item == normalize_name(expected["item"])
         assert native.ability == normalize_name(expected["ability"])

@@ -444,33 +444,27 @@ def sethp(battle, split_msg):
 
 
 def heal_or_damage(battle, split_msg):
-    if is_opponent(battle, split_msg):
-        side, other_side, slot, pkmn = get_side_slot_active(battle, split_msg)
-        if len(split_msg) == 5 and split_msg[4] == "[from] move: Revival Blessing":
-            nickname = Pokemon.extract_nickname_from_pokemonshowdown_string(
-                split_msg[2]
-            )
-            pkmn = side.find_reserve_pokemon_by_nickname(nickname)
+    side, _, _, pkmn = get_side_slot_active(battle, split_msg)
+    if split_msg[1] == "-heal" and "[from] move: Revival Blessing" in split_msg[4:]:
+        nickname = Pokemon.extract_nickname_from_pokemonshowdown_string(split_msg[2])
+        revived = side.find_reserve_pokemon_by_nickname(nickname)
+        if revived is not None:
+            pkmn = revived
+        elif pkmn is None or pkmn.nickname != nickname:
+            raise ValueError(f"Unknown Revival Blessing target: {nickname}")
+        # Showdown clears status on revival without a separate -curestatus.
+        pkmn.fainted = False
+        pkmn.status = None
+        pkmn.rest_turns = pkmn.sleep_turns = 0
 
-        # opponent hp is given as a percentage
-        if constants.FNT in split_msg[3]:
-            pkmn.hp = 0
-        else:
-            new_hp_percentage = float(split_msg[3].split("/")[0]) / 100
-            pkmn.hp = pkmn.max_hp * new_hp_percentage
-
+    if constants.FNT in split_msg[3]:
+        pkmn.hp = 0
+    elif is_opponent(battle, split_msg):
+        # Opponent HP is given as a percentage.
+        pkmn.hp = pkmn.max_hp * (float(split_msg[3].split("/")[0]) / 100)
     else:
-        side, other_side, slot, pkmn = get_side_slot_active(battle, split_msg)
-        if len(split_msg) == 5 and split_msg[4] == "[from] move: Revival Blessing":
-            nickname = Pokemon.extract_nickname_from_pokemonshowdown_string(
-                split_msg[2]
-            )
-            pkmn = side.find_reserve_pokemon_by_nickname(nickname)
-        if constants.FNT in split_msg[3]:
-            pkmn.hp = 0
-        else:
-            pkmn.hp = float(split_msg[3].split("/")[0])
-            pkmn.max_hp = float(split_msg[3].split("/")[1].split()[0])
+        pkmn.hp = float(split_msg[3].split("/")[0])
+        pkmn.max_hp = float(split_msg[3].split("/")[1].split()[0])
 
     # increase the amount of turns toxic has been active
     if (

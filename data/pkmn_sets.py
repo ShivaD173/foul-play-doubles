@@ -17,7 +17,7 @@ from typing import Optional
 import constants
 from data import all_move_json, pokedex
 from fp.battle import Pokemon, Battler, Battle, StatRange
-from fp.helpers import calculate_stats, natures
+from fp.helpers import calculate_stats, is_champions, natures
 from fp.helpers import normalize_name
 
 PWD = os.path.dirname(os.path.abspath(__file__))
@@ -51,7 +51,7 @@ def spreads_are_alike(s1, s2, threshold=48):
     return all(v <= threshold for v in diff)
 
 
-def get_default_sets():
+def get_default_sets(*, champions=False):
     natures = [
         "adamant",
         "jolly",
@@ -89,6 +89,12 @@ def get_default_sets():
         (156, 0, 0, 200, 4, 148),
     ]
 
+    if champions:
+        # Only these legacy templates are in EVs. Usage data already contains
+        # Champions points. Convert the level-50 stat gains and skip overspends.
+        evs = [tuple((v + 4) // 8 for v in spread) for spread in evs]
+        evs = [spread for spread in evs if sum(spread) <= 66]
+
     ret = []
     for nature, ev in itertools.product(natures, evs):
         ret.append(
@@ -110,7 +116,11 @@ class PokemonSpread:
     def spread_makes_sense(self, pkmn: Pokemon):
         if pkmn.known_nature and self.nature != pkmn.known_nature:
             return False
-        if self.evs[3] > 50 or natures[self.nature]["plus"] == constants.SPECIAL_ATTACK:
+        investment_threshold = 6 if is_champions() else 50
+        if (
+            self.evs[3] > investment_threshold
+            or natures[self.nature]["plus"] == constants.SPECIAL_ATTACK
+        ):
             has_special_move = any(
                 all_move_json.get(mv.name, {}).get(constants.CATEGORY, "")
                 == constants.SPECIAL
@@ -119,7 +129,10 @@ class PokemonSpread:
             if not has_special_move:
                 return False
 
-        if self.evs[1] > 50 or natures[self.nature]["plus"] == constants.ATTACK:
+        if (
+            self.evs[1] > investment_threshold
+            or natures[self.nature]["plus"] == constants.ATTACK
+        ):
             has_physical_move = any(
                 all_move_json.get(mv.name, {}).get(constants.CATEGORY, "")
                 == constants.PHYSICAL
@@ -318,8 +331,9 @@ class _SmogonSets:
 
     def _pokemon_set_makes_sense(self, pkmn: Pokemon, pkmn_set: PokemonSpread):
         # without a large amount in an offensive stat life orb and expert belt don't make sense
+        minimum = 25 if "champions" in self.pkmn_mode else 200
         if pkmn.item in ["lifeorb", "expertbelt"] and (
-            pkmn_set.evs[1] < 200 and pkmn_set.evs[3] < 200
+            pkmn_set.evs[1] < minimum and pkmn_set.evs[3] < minimum
         ):
             return False
 
@@ -473,7 +487,9 @@ class _SmogonSets:
             return pkmn_sets
 
         logger.warning("No sets found for {}, setting default sets".format(pkmn_name))
-        self.pkmn_sets[pkmn_name] = get_default_sets()
+        self.pkmn_sets[pkmn_name] = get_default_sets(
+            champions="champions" in self.pkmn_mode
+        )
         return self.pkmn_sets[pkmn_name]
 
 

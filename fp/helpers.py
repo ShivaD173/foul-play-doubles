@@ -162,7 +162,42 @@ def _calculate_stats(base_stats, level, ivs=(31,) * 6, evs=(85,) * 6, nature="se
     return new_stats
 
 
-def calculate_stats(base_stats, level, ivs=(31,) * 6, evs=(85,) * 6, nature="serious"):
+def is_champions():
+    return "champions" in FoulPlayConfig.pokemon_format
+
+
+def default_stat_spread():
+    return (11,) * 6 if is_champions() else (85,) * 6
+
+
+def _champions_stats(base_stats, points, nature):
+    # Champions uses direct stat points and ignores IVs. Apply the nature
+    # after investment with Showdown's integer rounding.
+    order = (
+        constants.HITPOINTS,
+        constants.ATTACK,
+        constants.DEFENSE,
+        constants.SPECIAL_ATTACK,
+        constants.SPECIAL_DEFENSE,
+        constants.SPEED,
+    )
+    stats = {
+        stat: base_stats[stat] + (75 if stat == constants.HITPOINTS else 20) + points[i]
+        for i, stat in enumerate(order)
+    }
+    modifiers = natures.get(nature, natures["serious"])
+    plus, minus = modifiers["plus"], modifiers["minus"]
+    if plus is not None:
+        stats[plus] = stats[plus] * 110 // 100
+        stats[minus] = stats[minus] * 90 // 100
+    return stats
+
+
+def calculate_stats(base_stats, level, ivs=(31,) * 6, evs=None, nature="serious"):
+    if evs is None:
+        evs = default_stat_spread()
+    if is_champions():
+        return _champions_stats(base_stats, evs, nature)
     if any(g in FoulPlayConfig.pokemon_format for g in ["gen1", "gen2"]):
         return _calculate_stats_gen_1_2(base_stats, level)
     else:

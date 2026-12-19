@@ -11,7 +11,7 @@ from data import pokedex
 
 from fp.helpers import get_pokemon_info_from_condition
 from fp.helpers import normalize_name
-from fp.helpers import calculate_stats
+from fp.helpers import calculate_stats, default_stat_spread
 
 from fp.helpers import POKEMON_TYPE_INDICES
 from teams.team_converter import packed_to_dict
@@ -641,7 +641,7 @@ class Battler:
 
 class Pokemon:
     def __init__(
-        self, name: str, level: int, nature="serious", evs=(85,) * 6, ivs=(31,) * 6
+        self, name: str, level: int, nature="serious", evs=None, ivs=(31,) * 6
     ):
         self.name = normalize_name(name)
         self.nickname = None
@@ -650,7 +650,7 @@ class Pokemon:
         self.nature = nature
         # Open-sheet facts remain fixed while hidden stat spreads are sampled.
         self.known_nature = None
-        self.evs = evs
+        self.evs = default_stat_spread() if evs is None else evs
         self.speed_range = StatRange(min=0, max=float("inf"))
         self.hidden_power_possibilities = set(POKEMON_TYPE_INDICES.keys())
         self.revealed = False
@@ -665,7 +665,7 @@ class Pokemon:
             self.base_stats = pokedex[self.name][constants.BASESTATS]
 
         self.stats = calculate_stats(
-            self.base_stats, self.level, nature=nature, evs=evs, ivs=ivs
+            self.base_stats, self.level, nature=nature, evs=self.evs, ivs=ivs
         )
 
         self.max_hp = self.stats.pop(constants.HITPOINTS)
@@ -756,7 +756,9 @@ class Pokemon:
         self.name = new_pokemon.name
         self.hp = int(current_hp_percentage * self.max_hp)
         self.base_stats = new_pokemon.base_stats
-        self.stats = calculate_stats(self.base_stats, self.level)
+        self.stats = calculate_stats(
+            self.base_stats, self.level, evs=self.evs, nature=self.nature
+        )
         self.types = new_pokemon.types
 
     def is_alive(self):

@@ -969,6 +969,9 @@ class TestHealOrDamage(unittest.TestCase):
         amoongus_reserve.nickname = "Sus"
         amoongus_reserve.hp = 0
         amoongus_reserve.fainted = True
+        amoongus_reserve.status = constants.SLEEP
+        amoongus_reserve.rest_turns = 2
+        amoongus_reserve.sleep_turns = 1
         self.battle.user.reserve = [amoongus_reserve]
 
         split_msg = [
@@ -980,6 +983,10 @@ class TestHealOrDamage(unittest.TestCase):
         ]
         heal_or_damage(self.battle, split_msg)
         self.assertEqual(amoongus_reserve.hp, int(amoongus_reserve.max_hp / 2))
+        self.assertFalse(amoongus_reserve.fainted)
+        self.assertIsNone(amoongus_reserve.status)
+        self.assertEqual(amoongus_reserve.rest_turns, 0)
+        self.assertEqual(amoongus_reserve.sleep_turns, 0)
 
 
 class TestActivate(unittest.TestCase):

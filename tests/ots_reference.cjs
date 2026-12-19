@@ -8,16 +8,17 @@ const team = [
   {species: 'Rillaboom', nature: 'Adamant', item: 'Miracle Seed', ability: 'Grassy Surge', moves: ['Fake Out', 'Wood Hammer', 'Grassy Glide', 'Protect']},
   {species: 'Garchomp', nature: 'Jolly', item: 'Garchompite', ability: 'Rough Skin', moves: ['Earthquake', 'Dragon Claw', 'Rock Slide', 'Protect']},
   {species: 'Dragonite', nature: 'Adamant', item: 'Leftovers', ability: 'Multiscale', moves: ['Extreme Speed', 'Dragon Claw', 'Ice Spinner', 'Protect']},
-].map(p => ({...p, level: 50, evs: {atk: 252, hp: 252, spe: 4}, ivs: {atk: 0, spe: 0}}));
+].map(p => ({...p, level: 50, evs: {hp: 2, spa: 32, spe: 32}, ivs: {atk: 0, spe: 0}}));
 b.setPlayer('p1', {name: 'Bot', team});
 b.setPlayer('p2', {name: 'Opponent', team});
 b.showOpenTeamSheets();
 const line = b.log.find(line => line.startsWith('|showteam|p2|'));
 if (!line) throw Error('Missing reference open sheet');
+const stats = b.p2.pokemon.map(p => [p.maxhp, ...['atk','def','spa','spd','spe'].map(k => p.storedStats[k])]);
 if (process.argv[3]) {
   if (!b.choose('p1', 'team 1234') || !b.choose('p2', 'team 1234') || b.turn !== 1) {
     throw Error('Could not start the reference battle');
   }
   if (!b.choose('p1', process.argv[3])) throw Error(b.p1.choice.error);
 }
-console.log(JSON.stringify({line, expected: team}));
+console.log(JSON.stringify({line, expected: team, stats}));
