@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import traceback
+from getpass import getpass
 from copy import deepcopy
 from config import FoulPlayConfig, init_logging, BotModes
 
@@ -51,24 +52,41 @@ async def run_foul_play():
             "in Showdown on the same account.",
             flush=True,
         )
-    apply_mods(FoulPlayConfig.pokemon_format)
-    if FoulPlayConfig.pokemon_format.removesuffix("bo3") == "gen9championsvgc2026regmd":
-        from fp.search.poke_engine_helpers import check_md_engine
+    if FoulPlayConfig.bot_mode == BotModes.attach:
+        if FoulPlayConfig.password is None:
+            FoulPlayConfig.password = getpass("Showdown password: ")
+    else:
+        apply_mods(FoulPlayConfig.pokemon_format)
+        if (
+            FoulPlayConfig.pokemon_format.removesuffix("bo3")
+            == "gen9championsvgc2026regmd"
+        ):
+            from fp.search.poke_engine_helpers import check_md_engine
 
-        check_md_engine()
+            check_md_engine()
     if FoulPlayConfig.neural_checkpoint:
         # Validate the optional dependencies and load once before connecting.
         from fp.search.neural import warmup_live_search
 
         warmup_live_search()
 
-    original_pokedex = deepcopy(pokedex)
-    original_move_json = deepcopy(all_move_json)
-
     ps_websocket_client = await PSWebsocketClient.create(
         FoulPlayConfig.username, FoulPlayConfig.password, FoulPlayConfig.websocket_uri
     )
+    if FoulPlayConfig.bot_mode == BotModes.attach:
+        from fp.attach import attach
+
+        try:
+            await ps_websocket_client.login()
+            await attach(ps_websocket_client)
+        finally:
+            await ps_websocket_client.close()
+        return
+
     await ps_websocket_client.login()
+
+    original_pokedex = deepcopy(pokedex)
+    original_move_json = deepcopy(all_move_json)
 
     if FoulPlayConfig.avatar is not None:
         await ps_websocket_client.avatar(FoulPlayConfig.avatar)

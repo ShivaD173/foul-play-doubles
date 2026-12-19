@@ -12,6 +12,15 @@ const team = [
 b.setPlayer('p1', {name: 'Bot', team});
 b.setPlayer('p2', {name: 'Opponent', team});
 b.showOpenTeamSheets();
+if (process.argv[3] === 'rejoin') {
+  b.makeChoices('team 1234', 'team 5123');
+  b.makeChoices('move protect,move protect', 'move protect mega,move nastyplot');
+  b.makeChoices('switch 3,move protect', 'move dragonclaw 1,move protect');
+  const {extractChannelMessages} = require(require('node:path').resolve(process.argv[2], 'battle'));
+  const history = extractChannelMessages(b.log.join('\n'), [2])[2];
+  console.log(JSON.stringify({history, request: {...b.p2.activeRequest, rqid: 7}}));
+  process.exit(0);
+}
 const line = b.log.find(line => line.startsWith('|showteam|p2|'));
 if (!line) throw Error('Missing reference open sheet');
 const stats = b.p2.pokemon.map(p => [p.maxhp, ...['atk','def','spa','spd','spe'].map(k => p.storedStats[k])]);

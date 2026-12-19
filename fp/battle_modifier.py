@@ -1890,7 +1890,9 @@ def form_change(battle, split_msg):
     if slot.active.name == "terapagosterastal":
         slot.active.ability = "terashell"
 
-    if is_user:
+    # On reconnect only the latest private request exists. Historical
+    # transformations are replayed before that snapshot is applied.
+    if is_user and battle.request_json is not None:
         slot.re_initialize_active_pokemon_from_request_json(battle.request_json)
 
 

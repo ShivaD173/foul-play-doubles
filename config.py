@@ -52,6 +52,7 @@ def init_logging(level, log_to_file):
 
 
 class BotModes(Enum):
+    attach = auto()
     challenge_user = auto()
     accept_challenge = auto()
     search_ladder = auto()
@@ -174,6 +175,7 @@ class _FoulPlayConfig:
     avatar: str
     bot_mode: BotModes
     coach: bool = False
+    battle_room: Optional[str] = None
     pokemon_format: str = ""
     smogon_stats: str = None
     neural_checkpoint: Optional[str] = None
@@ -202,14 +204,22 @@ class _FoulPlayConfig:
         parser = argparse.ArgumentParser()
         parser.add_argument(
             "--websocket-uri",
-            required=True,
             help="The PokemonShowdown websocket URI, e.g. wss://sim3.psim.us/showdown/websocket",
         )
         parser.add_argument("--ps-username", required=True)
-        parser.add_argument("--ps-password", required=True)
-        parser.add_argument("--ps-avatar", default=None)
         parser.add_argument(
-            "--bot-mode", required=True, choices=[e.name for e in BotModes]
+            "--ps-password", help="Prompted securely if omitted with --attach"
+        )
+        parser.add_argument("--ps-avatar", default=None)
+        parser.add_argument("--bot-mode", choices=[e.name for e in BotModes])
+        parser.add_argument(
+            "--attach",
+            action="store_true",
+            help="Coach a Champions battle already running on this account. Skip matchmaking.",
+        )
+        parser.add_argument(
+            "--battle-room",
+            help="Attach to this battle ID when several games are active.",
         )
         parser.add_argument(
             "--coach",
@@ -224,7 +234,7 @@ class _FoulPlayConfig:
             help="If bot_mode is `challenge_user`, this is required",
         )
         parser.add_argument(
-            "--pokemon-format", required=True, help="e.g. gen9randombattle"
+            "--pokemon-format", default="", help="e.g. gen9randombattle"
         )
         parser.add_argument(
             "--smogon-stats-format",
@@ -284,12 +294,27 @@ class _FoulPlayConfig:
 
         add_neural_options(parser, live=True)
         args = parser.parse_args()
-        if args.neural_checkpoint:
-            if args.pokemon_format.removesuffix("bo3") not in {
+        if args.attach or args.battle_room or args.bot_mode == "attach":
+            args.bot_mode = "attach"
+            args.coach = True
+            args.websocket_uri = (
+                args.websocket_uri or "wss://sim3.psim.us/showdown/websocket"
+            )
+        elif not (args.bot_mode and args.pokemon_format and args.websocket_uri):
+            parser.error(
+                "Supply --bot-mode, --pokemon-format and --websocket-uri or use --attach"
+            )
+        elif args.ps_password is None:
+            parser.error("Supply --ps-password when starting a battle")
+        if args.neural_checkpoint or args.bot_mode == "attach":
+            if args.pokemon_format and args.pokemon_format.removesuffix("bo3") not in {
                 "gen9championsvgc2026regmc",
                 "gen9championsvgc2026regmd",
             }:
-                parser.error("neural search supports Champions Reg M-C and M-D")
+                parser.error(
+                    "neural search and attachment support Champions Reg M-C and M-D"
+                )
+        if args.neural_checkpoint:
             if args.neural_threads < 1 or args.search_time_ms < 1:
                 parser.error("neural threads and search time must be positive")
         self.neural_checkpoint = args.neural_checkpoint
@@ -306,6 +331,7 @@ class _FoulPlayConfig:
         self.avatar = args.ps_avatar
         self.bot_mode = BotModes[args.bot_mode]
         self.coach = args.coach
+        self.battle_room = args.battle_room
         self.pokemon_format = args.pokemon_format
         self.smogon_stats = args.smogon_stats_format
         self.search_time_ms = args.search_time_ms

@@ -14,6 +14,36 @@ and the engine rebuild command for the MCTS optimizations.
 
 ## Coach mode
 
+### Join a battle already in progress
+
+Keep playing in your browser and log the coach into the same Showdown account.
+From the Foul Play directory, run
+
+```sh
+source .venv/bin/activate
+python run.py --attach --ps-username "Your Showdown name" --search-time-ms 5000
+```
+
+The terminal prompts for your password. Add your usual `--neural-checkpoint`,
+device and batch flags to use neural search. Without a checkpoint this uses
+standard MCTS. No team file or battle link is needed.
+
+`--attach` includes coach mode and skips matchmaking, team upload and avatar
+changes. It waits for a Champions VGC M-C or M-D battle in the account's
+active games and joins it. Open team sheets are required. Keep choosing in
+the browser, including ready checks between games. When Showdown lists a
+best-of-three set, the coach follows subsequent games until the set ends.
+Press Ctrl+C to disconnect the coach.
+
+Use `--pokemon-format` to filter by format. If several battles match,
+add `--battle-room BATTLE_ID` to select a single game. The coach rebuilds
+the current position from room history and your private request. It skips
+advice for a choice already submitted. Your current stats come from Showdown.
+If two stat point allocations produce the same lowered stat after nature
+rounding, the coach uses the smaller allocation for future Mega calculations.
+
+### Start a match with coaching
+
 Append `--coach` (alias `--advice`) to your usual `python run.py` command.
 Sign into Showdown on the same account and use the printed room name to
 join the battle. Matchmaking and team upload still use your selected bot
