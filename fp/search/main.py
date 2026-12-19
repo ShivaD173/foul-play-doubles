@@ -1,4 +1,5 @@
 import logging
+import math
 import random
 from copy import deepcopy
 
@@ -23,6 +24,8 @@ from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 logger = logging.getLogger(__name__)
 
 NUM_RESERVES = 2
+MIN_RELATIVE_VISITS = 0.85
+MOVE_TEMPERATURE = 0.10
 
 
 def team_preview_shuffle(battle):
@@ -121,15 +124,26 @@ def select_move_from_mcts_results(mcts_results: list[(MctsResult, float, int)]) 
     for i, policy in enumerate(final_policy[:5]):
         logger.info(f"\t{round(policy[1] * 100, 3)}%: {policy[0]}")
 
-    # Consider all moves that are close to the best move
-    highest_percentage = final_policy[0][1]
-    final_policy = [i for i in final_policy if i[1] >= highest_percentage * 0.75]
-    logger.info("Considered Choices:")
-    for i, policy in enumerate(final_policy):
-        logger.info(f"\t{round(policy[1] * 100, 3)}%: {policy[0]}")
+    # Scale by the leader so temperature is independent of the search budget.
+    best = final_policy[0][1]
+    candidates = []
+    weights = []
+    for action, share in final_policy:
+        relative = share / best
+        if relative < MIN_RELATIVE_VISITS and not math.isclose(
+            relative, MIN_RELATIVE_VISITS, rel_tol=1e-12
+        ):
+            break
+        candidates.append(action)
+        weights.append(math.exp((relative - 1) / MOVE_TEMPERATURE))
 
-    choice = random.choices(final_policy, weights=[p[1] for p in final_policy])[0]
-    return choice[0]
+    total = sum(weights)
+    logger.info("Final selection probabilities:")
+    for action, weight in zip(candidates, weights):
+        logger.info("\t%.2f%%: %s", 100 * weight / total, action)
+    choice = random.choices(candidates, weights=weights)[0]
+    logger.info("Selected action: %s", choice)
+    return choice
 
 
 def get_result_from_mcts(state: str, search_time_ms: int, index: int) -> MctsResult:

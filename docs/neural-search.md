@@ -50,7 +50,13 @@ python -m fp.search.neural neural/opening.state \
   --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
 ```
 
-The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`. The final choice uses Foul Play's usual sampling among moves within 75% of the leading visit share.
+The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`.
+
+### Final action selection
+
+After combining visit shares across samples, Foul Play keeps actions with at least 85% of the leader's share. It draws one action using softmax with temperature 0.10 and weights `exp((share / best_share - 1) / 0.10)`. With 100, 90 and 84 visits, the first two actions have selection probabilities of 73.1% and 26.9%. The third is excluded. Tied leaders get equal weight.
+
+This applies to team preview, live moves and the offline command. It leaves tree exploration and progressive widening unchanged. The live log shows visit shares, final selection probabilities and the chosen action separately.
 
 ## Apple Silicon and batch sizing
 
