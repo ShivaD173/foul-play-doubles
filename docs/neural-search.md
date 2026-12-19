@@ -16,7 +16,7 @@ Pikalytics publishes in-game ranked doubles data. Both M-D formats use that same
 For an existing installation, fetch the engine revision and rebuild once from the Foul Play directory.
 
 ```sh
-git -C ../poke-engine-doubles fetch origin main
+git -C ../poke-engine-doubles fetch origin feature/champions-damage-rolls
 source .venv/bin/activate
 make neural
 ```
@@ -26,6 +26,21 @@ The [pinned engine revision](../scripts/prepare-engine.sh) includes the M-D mech
 The [Showdown M-D reference](https://github.com/smogon/pokemon-showdown/tree/71f3f3178ae50583272f9686a29c6c3a877f3e6f/data/mods/champions) includes Special Order on all three forms of Mega Tatsugiri. It gives the user one Special Attack stage on Mega Evolution and subsequent entries. The simulator handles the boost. For live updates, the client reads Showdown's boost event once. The M-C checkpoint has no Special Order token, so the encoder leaves that ability ID empty and passes the Mega species, current stats and actual boost stages. This update uses the existing weights.
 
 To compare roster and item IDs, Mega abilities and stats with the reference, set `SHOWDOWN_MD_SIM` to that revision's built `dist/sim` directory and run `python -m pytest -q tests/test_regulation_md.py`. The comparison checks representation and transformations. It cannot establish the accuracy of every move and item interaction or the checkpoint's strength in M-D.
+
+### Damage rolls and HP observations
+
+Foul Play requests all 16 normal or critical rolls for each candidate spread.
+Champions rounds public HP down and displays at least 1% for survivors. The
+filter compares possible HP losses across both displayed values, uses exact HP
+for your own Pokémon, and treats a KO as a lower bound. If no candidate fits,
+it keeps the current pool. Debug logs show the rejected spreads and rolls.
+
+When the simulator branches on damage, rolls that equal the target's HP count
+as KOs. The search combines outcomes to limit branching and uses the truncated
+mean for surviving hits. It retains the engine's existing critical-hit rates
+and multi-hit approximations. To check the Grassy Glide, Hyper Voice and
+Moonblast fixtures against Showdown, set `SHOWDOWN_MD_SIM` as above and run
+`python -m pytest -q tests/test_damage_rolls.py`.
 
 ## Build
 
@@ -150,7 +165,7 @@ Team sampling and search share the turn budget. The engine reduces the in-flight
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/b09ed099c543694c7cdf61e80e49951858d6e17e/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/f7c37319656c177d56f882e7a22ee27c1437f703/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

@@ -27,7 +27,8 @@ def check_md_engine():
     side = PokeEngineSide(pokemon=[lead] + [PokeEnginePokemon() for _ in range(5)])
     state = PokeEngineState(side_one=side)
     restored = PokeEngineState.from_string(state.to_string())
-    if restored.side_one.pokemon[0].item.lower() != "tatsugirinite":
+    supported = "critical_hit" in (calculate_damage.__text_signature__ or "")
+    if not supported or restored.side_one.pokemon[0].item.lower() != "tatsugirinite":
         raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
 
 
@@ -380,6 +381,8 @@ def poke_engine_get_damage_rolls(
     target_slot_str: str,
     side_one_move: str,
     side_two_move: str,
+    *,
+    critical_hit: bool,
 ):
     if side_one_move.startswith("switch"):
         side_one_move = "switch"
@@ -408,12 +411,8 @@ def poke_engine_get_damage_rolls(
         target_slot_str,
         side_one_move,
         side_two_move,
+        critical_hit=critical_hit,
     )
 
-    logger.debug(
-        "Got Rolls rolls: {}".format(
-            rolls,
-        )
-    )
-
+    logger.debug("Damage rolls: %s", rolls)
     return rolls

@@ -16,7 +16,7 @@ from fp.battle import StatRange
 from fp.search.poke_engine_helpers import poke_engine_get_damage_rolls
 from fp.helpers import normalize_name
 from fp.helpers import get_pokemon_info_from_condition
-from fp.helpers import calculate_stats
+from fp.helpers import calculate_stats, is_champions
 from fp.battle import boost_multiplier_lookup
 
 
@@ -2887,100 +2887,103 @@ def get_damage_dealt(battle, split_msg, next_messages) -> list[DamageDealt | Non
     return result
 
 
+def _champions_hp_range(percent, max_hp):
+    """Invert Showdown's floor(100 * hp / max_hp), with 1% for any survivor below 1%."""
+    if percent == 0:
+        return 0, 0
+    low = 1 if percent == 1 else (percent * max_hp + 99) // 100
+    high = min(max_hp, ((percent + 1) * max_hp - 1) // 100)
+    return low, high
+
+
+def _observed_damage_range(damage_dealt, max_hp, public_hp):
+    target = damage_dealt.target_slot.active
+    if public_hp:
+        before = round(100 * target.hp / target.max_hp)
+        after = before - round(100 * damage_dealt.percent_damage)
+        first_min, first_max = _champions_hp_range(before, max_hp)
+        last_min, last_max = _champions_hp_range(after, max_hp)
+        return first_min - last_max, first_max - last_min if after else float("inf")
+    # Showdown gives us our own exact HP. A KO only establishes a lower bound.
+    loss = round(damage_dealt.percent_damage * max_hp)
+    return loss, loss if loss < target.hp else float("inf")
+
+
 def _do_check(
     battle_copy,
     opponent_slot,
-    possibilites,
+    possibilities,
     check_type,
     damage_dealt,
     bot_went_first,
     check_lower_bound,
     allow_emptying=False,
 ):
-    actual_damage_dealt = (
-        damage_dealt.percent_damage * damage_dealt.target_slot.active.max_hp
-    )
+    opponent = (
+        battle_copy.opponent.slot_a
+        if opponent_slot.identifier == "a"
+        else battle_copy.opponent.slot_b
+    ).active
+    if check_type == "damage_received":
+        target_move = None if bot_went_first else opponent_slot.last_used_move.move
+    elif check_type == "damage_dealt":
+        # A human's unrevealed choice is unknown in coach mode.
+        target_move = damage_dealt.target_slot.last_selected_move.move
+    else:
+        raise ValueError("Invalid check_type: {}".format(check_type))
 
-    indicies_to_remove = []
-    num_starting_possibilites = len(possibilites)
-    for i in range(num_starting_possibilites):
-        p = possibilites[i]
-
-        if opponent_slot.identifier == "a":
-            battle_copy.opponent.slot_a.active.set_spread(
-                p.nature, ",".join(str(x) for x in p.evs)
-            )
-        else:
-            battle_copy.opponent.slot_b.active.set_spread(
-                p.nature, ",".join(str(x) for x in p.evs)
-            )
-
-        if check_type == "damage_received":
-            if opponent_slot.identifier == "a":
-                actual_damage_dealt = (
-                    damage_dealt.percent_damage
-                    * battle_copy.opponent.slot_a.active.max_hp
-                )
-            else:
-                actual_damage_dealt = (
-                    damage_dealt.percent_damage
-                    * battle_copy.opponent.slot_b.active.max_hp
-                )
-
-            if bot_went_first:
-                opponent_move = constants.DO_NOTHING_MOVE
-            else:
-                opponent_move = opponent_slot.last_used_move.move
-
-            damage = poke_engine_get_damage_rolls(
-                battle_copy,
-                damage_dealt.attacker_side.identifier,
-                damage_dealt.attacker_slot.identifier,
-                damage_dealt.target_side.identifier,
-                damage_dealt.target_slot.identifier,
-                damage_dealt.move,
-                opponent_move,
-            )
-        elif check_type == "damage_dealt":
-            damage = poke_engine_get_damage_rolls(
-                battle_copy,
-                damage_dealt.attacker_side.identifier,
-                damage_dealt.attacker_slot.identifier,
-                damage_dealt.target_side.identifier,
-                damage_dealt.target_slot.identifier,
-                damage_dealt.move,
-                # A human's unrevealed choice is unknown in coach mode.
-                damage_dealt.target_slot.last_selected_move.move
-                or constants.DO_NOTHING_MOVE,
-            )
-        else:
-            raise ValueError("Invalid check_type: {}".format(check_type))
-
-        if damage_dealt.crit:
-            max_damage = damage[1]
-        else:
-            max_damage = damage[0]
-
-        damage = [max_damage * 0.85, max_damage]
-        lower_bound_violated = check_lower_bound and (
-            actual_damage_dealt < (damage[0] * 0.975 - 2.5)
+    champions = is_champions()
+    public_hp = check_type == "damage_received"
+    starting_hp = opponent.hp, opponent.max_hp
+    remaining = []
+    for spread in possibilities:
+        # Repeatedly rescaling already rounded HP can change threshold abilities.
+        opponent.hp, opponent.max_hp = starting_hp
+        opponent.set_spread(spread.nature, spread.evs)
+        rolls = poke_engine_get_damage_rolls(
+            battle_copy,
+            damage_dealt.attacker_side.identifier,
+            damage_dealt.attacker_slot.identifier,
+            damage_dealt.target_side.identifier,
+            damage_dealt.target_slot.identifier,
+            damage_dealt.move,
+            target_move or constants.DO_NOTHING_MOVE,
+            critical_hit=damage_dealt.crit,
         )
-        upper_bound_violated = actual_damage_dealt > (damage[1] * 1.025 + 2.5)
-        if lower_bound_violated or upper_bound_violated:
-            logger.debug(
-                "{} is invalid based on reverse damage calc. damage_dealt={}, lower={}, upper={}".format(
-                    p, actual_damage_dealt, damage[0], damage[1]
-                )
+        max_hp = (
+            opponent.max_hp if public_hp else damage_dealt.target_slot.active.max_hp
+        )
+        if champions:
+            low, high = _observed_damage_range(damage_dealt, max_hp, public_hp)
+            compatible = any(low <= roll <= high for roll in rolls)
+        else:
+            # Other formats have different HP display rules. Retain their tolerance.
+            low = high = damage_dealt.percent_damage * max_hp
+            compatible = low <= rolls[-1] * 1.025 + 2.5 and (
+                not check_lower_bound or low >= rolls[0] * 0.975 - 2.5
             )
-            indicies_to_remove.append(i)
+        if compatible:
+            remaining.append(spread)
+        else:
+            logger.debug(
+                "Rejected %s for %s: observed %s-%s HP, rolls %s",
+                spread,
+                damage_dealt.move,
+                low,
+                high,
+                rolls,
+            )
 
-    if len(indicies_to_remove) == num_starting_possibilites and not allow_emptying:
-        logger.warning("Would remove all possibilities, not removing any")
-        logger.warning(f"{actual_damage_dealt=}")
+    if not remaining and not allow_emptying:
+        logger.warning(
+            "No matching %s spread for %s (%.2f%% damage). Keeping all %d candidates.",
+            opponent.name,
+            damage_dealt.move,
+            damage_dealt.percent_damage * 100,
+            len(possibilities),
+        )
         return
-
-    for i in reversed(indicies_to_remove):
-        possibilites.pop(i)
+    possibilities[:] = remaining
 
 
 def update_dataset_possibilities(
