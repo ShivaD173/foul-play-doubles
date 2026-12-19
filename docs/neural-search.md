@@ -71,6 +71,29 @@ The offline JSON includes `device`, `precision`, `batch_size` and, after tuning,
 
 The search report includes `sample_visits` for each distinct team, `transition_hits` and `transition_misses` for reused and newly generated simulator branches, `shared_decision_reuses` for additional concrete nodes matched to existing decisions below the root, and `coalesced_rankings` for duplicate requests avoided within a batch. `inference_hits` includes duplicate observations within the batch. `inference_evictions` counts replaced cache entries.
 
+## Search settings
+
+These flags apply to both `python -m fp.search.neural` and live `python run.py` searches, including the batch tuner. After updating the Rust extension sources, run `make neural` before benchmarking.
+
+| Flag | Default | Effect |
+|---|---:|---|
+| `--neural-our-widening` | 0.30 | Exponent for our shared decision |
+| `--neural-opp-widening` | 0.25 | Exponent for each opponent configuration |
+| `--neural-max-actions` | 16 | Maximum ranked command pairs per side at every decision (1–64) |
+| `--neural-virtual-loss` | 1 | Temporary zero-score visits per selected action per in-flight walk (0–255) |
+| `--neural-cache-size` | 16384 | Maximum exact neural observations per decision (positive integer) |
+
+At every node, each side can choose from the first `min(legal_count, max_actions, ceil(max(1, visits) ** exponent))` ranked pairs. Exponents range from 0 to 1. Zero keeps only the top legal action. With the defaults, 13,453 shared visits allow up to 16 of our moves. An opponent configuration with 3,363 visits allows up to eight replies. Tighter limits can miss low-ranked tactical moves.
+
+A pending walk counts once toward widening even when virtual loss is zero. Higher virtual loss discourages other walks in the same batch from following the same action. Temporary visits are removed on completion or cancellation. The offline JSON reports all five settings and `root_actions_visited`, the count of our distinct root command pairs with completed visits for each returned policy.
+
+The following flags reproduce the previous search settings.
+
+```sh
+--neural-our-widening 0.5 --neural-opp-widening 0.5 --neural-max-actions 64 \
+--neural-virtual-loss 3 --neural-cache-size 4096
+```
+
 ## Use with the client
 
 Keep the environment above and append these flags to the usual `python run.py` command for `--pokemon-format gen9championsvgc2026regmc` or its best-of-three variant.
@@ -96,9 +119,9 @@ Team sampling and search share the turn budget. The engine reduces the in-flight
 
 [The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
-Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. Starting at the root, the engine opens `min(legal_count, 64, ceil(sqrt(max(1, visits))))` pairs per side. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
+Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 
-The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. At a new leaf it caches the value and the inputs to the policy heads. It generates and scores legal pairs for both sides only when selection needs them on a revisit. Each ranking uses the current legal pairs, including their order and Mega flags. The evaluator precomputes the frozen move embeddings once. The per-decision cache stores up to 4,096 exact observations, including perspective and history. It evicts the least recently used entries individually. A fixed tensor buffer on the inference device avoids keeping old batches alive through individual row views. The encoder handles the whole batch of unique misses. The policy heads process groups of up to 64 observation rows to bound temporary memory. At width 512 its FP32 policy tensors take about 44 KiB per observation, or 176 MiB for 4,096 entries, plus observation keys and bookkeeping.
+The model adapter projects Foul Play observations into the checkpoint's input format. It never calls the other simulator to choose legal actions, advance turns or run search. At a new leaf it caches the value and the inputs to the policy heads. It generates and scores legal pairs for both sides only when selection needs them on a revisit. Each ranking uses the current legal pairs, including their order and Mega flags. The evaluator precomputes the frozen move embeddings once. The per-decision cache stores up to 16,384 exact observations by default, including perspective and history. It evicts the least recently used entries individually. A fixed tensor buffer on the inference device avoids keeping old batches alive through individual row views. The encoder handles the whole batch of unique misses unless the cache is smaller than the input batch, in which case it processes groups of rows. The policy heads process groups of up to 64 observation rows to bound temporary memory. At width 512 its FP32 policy tensors take about 44 KiB per observation, or 704 MiB for 16,384 entries, plus observation keys and bookkeeping.
 
 All transformer layers attend to the full history. After the final attention step, the feed-forward layer runs only on the field and Pokémon tokens used by the value and policy heads.
 
@@ -112,7 +135,18 @@ cargo test --release --locked --manifest-path neural/Cargo.toml
 
 The Rust parity test forces the same opening action pair in both engines and checks both sides' backed-up scores and visits using the upstream heuristic. A separate test reverses the root probabilities and checks the order and widening limits on both sides. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.
 
-## Four configurations with root widening
+## Tighter widening on four configurations
+
+We compared the defaults above with `ed1f0c8` on the same four sampled teams from the open-team-sheet fixture, using five-second searches, batch 256, four CPU threads, a BF16 transformer and FP32 heads. The builds were warmed up and alternated for seeds 0, 1 and 2. Each column shows its median.
+
+| Settings | Simulations | Mean depth | At least two turns | At least three turns |
+|---|---:|---:|---:|---:|
+| Previous | 2,361 | 1.364 | 843 | 16 |
+| Current | 1,954 | 2.338 | 1,638 | 835 |
+
+Our root visits covered 10–11 distinct pairs with the new defaults and 47 with the previous settings. This was one opening on Linux CPU. It measures the combined effect of the settings and cannot establish which settings win more games.
+
+## Earlier comparison with root widening
 
 Both builds searched the same four sampled configurations from the open-team-sheet fixture. We used five-second budgets, batch 64, four CPU threads, a BF16 transformer and FP32 heads on an AMD EPYC 9V74. Each column shows the median of three warmed searches with seeds 0, 1 and 2. Search time includes root inference and excludes team sampling and model loading.
 

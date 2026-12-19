@@ -22,6 +22,6 @@ in each new shell.
 
 Live neural search shares one decision tree across four opponent configurations
 by default. Neural probabilities guide progressive widening from the root. See
-[team sampling](docs/neural-search.md#one-tree-for-a-fixed-pool-of-teams)
-and [batch sizing on Apple Silicon](docs/neural-search.md#apple-silicon-and-batch-sizing).
+[team sampling](docs/neural-search.md#one-tree-for-a-fixed-pool-of-teams),
+[search settings](docs/neural-search.md#search-settings) and [batch sizing on Apple Silicon](docs/neural-search.md#apple-silicon-and-batch-sizing).
 Without `--neural-checkpoint`, the bot keeps its existing search.

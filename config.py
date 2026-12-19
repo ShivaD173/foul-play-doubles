@@ -2,6 +2,7 @@ import argparse
 import logging
 import os
 import sys
+from dataclasses import dataclass, fields
 from enum import Enum, auto
 from logging.handlers import RotatingFileHandler
 from typing import Optional
@@ -62,11 +63,30 @@ class SaveReplay(Enum):
     on_loss = auto()
 
 
+@dataclass(frozen=True)
+class NeuralSearchOptions:
+    our_widening: float = 0.30
+    opp_widening: float = 0.25
+    max_actions: int = 16
+    virtual_loss: int = 1
+    cache_size: int = 16384
+
+    @classmethod
+    def from_args(cls, args):
+        return cls(**{f.name: getattr(args, "neural_" + f.name) for f in fields(cls)})
+
+
 def add_neural_options(parser, *, live):
+    def exponent(value):
+        value = float(value)
+        if not 0 <= value <= 1:
+            raise argparse.ArgumentTypeError("expected an exponent between 0 and 1")
+        return value
+
     def positive_count(value):
         if value.isdecimal() and int(value) > 0:
             return int(value)
-        raise argparse.ArgumentTypeError("expected a positive sample count")
+        raise argparse.ArgumentTypeError("expected a positive count")
 
     if live:
         sampling = parser.add_mutually_exclusive_group()
@@ -105,6 +125,40 @@ def add_neural_options(parser, *, live):
     )
     parser.add_argument("--neural-threads", type=int, default=4)
     parser.add_argument(
+        "--neural-our-widening",
+        type=exponent,
+        default=NeuralSearchOptions.our_widening,
+        help="Our progressive widening exponent, 0 to 1 (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-opp-widening",
+        type=exponent,
+        default=NeuralSearchOptions.opp_widening,
+        help="Opponent progressive widening exponent, 0 to 1 (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-max-actions",
+        type=int,
+        choices=range(1, 65),
+        metavar="N",
+        default=NeuralSearchOptions.max_actions,
+        help="Maximum eligible command pairs per side at any node, 1 to 64 (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-virtual-loss",
+        type=int,
+        choices=range(256),
+        metavar="N",
+        default=NeuralSearchOptions.virtual_loss,
+        help="Temporary zero-score visits per in-flight move, 0 to 255 (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-cache-size",
+        type=positive_count,
+        default=NeuralSearchOptions.cache_size,
+        help="Maximum cached observations per decision (default %(default)s)",
+    )
+    parser.add_argument(
         "--neural-batch-size",
         type=batch_size,
         metavar="N|auto",
@@ -126,6 +180,7 @@ class _FoulPlayConfig:
     neural_batch_size: int | str | None = None
     neural_precision: str = "fp32"
     neural_threads: int = 4
+    neural_search_options = NeuralSearchOptions()
     neural_samples: int = 4
     neural_samples_per_bring: Optional[int] = None
     search_time_ms: int
@@ -228,6 +283,7 @@ class _FoulPlayConfig:
         self.neural_batch_size = args.neural_batch_size
         self.neural_precision = args.neural_precision
         self.neural_threads = args.neural_threads
+        self.neural_search_options = NeuralSearchOptions.from_args(args)
         self.neural_samples = args.neural_samples
         self.neural_samples_per_bring = args.neural_samples_per_bring
         self.websocket_uri = args.websocket_uri

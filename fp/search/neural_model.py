@@ -8,6 +8,8 @@ import vgc_engine as ve
 from vgc_trainer.canonical import Framed, bare, relabel_actions_np
 from vgc_trainer.model import load_policy, obs_compatible
 
+from config import NeuralSearchOptions
+
 PRECISIONS = {"fp32": torch.float32, "bf16": torch.bfloat16, "fp16": torch.float16}
 
 
@@ -155,7 +157,16 @@ def cache_move_vectors(net):
 
 
 class Evaluator:
-    def __init__(self, checkpoint, precision="fp32", threads=4, device="cpu"):
+    def __init__(
+        self,
+        checkpoint,
+        precision="fp32",
+        threads=4,
+        device="cpu",
+        *,
+        options=NeuralSearchOptions(),
+    ):
+        self.search_options = options
         self.device = resolve_device(device, precision)
         self.precision = precision
         self.batch_size = 32
@@ -201,7 +212,11 @@ class PolicyInputs:
 class InferenceCache:
     """Exact LRU for one decision. Each slot owns its storage on the model device."""
 
-    def __init__(self, model, capacity=4096):
+    def __init__(self, model, capacity=None):
+        if capacity is None:
+            capacity = model.search_options.cache_size
+        if capacity < 1:
+            raise ValueError("cache size must be positive")
         self.model = model
         self.capacity = capacity
         self.entries = OrderedDict()
@@ -264,9 +279,23 @@ class InferenceCache:
             features.reshape(n, ve.MON_TOKENS, ve.MON_FEATURES),
             history.reshape(n, ve.HISTORY_LEN, ve.EVENT_FIELDS),
         )
-        keys = [(p, *(a[i].tobytes() for a in arrays)) for i, p in enumerate(players)]
         if n > self.capacity:
-            raise ValueError("cache must hold at least one batch")
+            # Tiny benchmark caches can hold fewer observations than a
+            # ranking batch. Keep every row's legal choices together.
+            choices = actions.reshape(-1, 5)
+            output = np.empty(n + len(choices), dtype=np.float32)
+            for start in range(0, n, self.capacity):
+                stop = min(n, start + self.capacity)
+                mask = (choices[:, 0] >= start) & (choices[:, 0] < stop)
+                part = choices[mask]
+                part[:, 0] -= start
+                result = self(
+                    *(a[start:stop] for a in arrays), part, players[start:stop]
+                )
+                output[start:stop] = result[: stop - start]
+                output[n:][mask] = result[stop - start :]
+            return output
+        keys = [(p, *(a[i].tobytes() for a in arrays)) for i, p in enumerate(players)]
         missing = {}
         # Protect all hits from eviction until every miss is installed.
         for i, key in enumerate(keys):

@@ -7,7 +7,7 @@ use numpy::{IntoPyArray, PyReadonlyArray1};
 use observe::Batch;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
-use shared::{Request, Walk, World};
+use shared::{Request, SearchPolicy, Walk, World};
 use std::time::{Duration, Instant};
 
 #[global_allocator]
@@ -43,7 +43,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -57,6 +57,10 @@ fn search<'py>(
     seen: Option<Vec<[u8; 2]>>,
     shared: bool,
     schedule: Option<Vec<usize>>,
+    our_widening: f64,
+    opp_widening: f64,
+    max_actions: usize,
+    virtual_loss: u8,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -79,13 +83,29 @@ fn search<'py>(
             "invalid samples, batch size, masks or budget",
         ));
     }
+    if !(0.0..=1.0).contains(&our_widening) || !(0.0..=1.0).contains(&opp_widening) {
+        return Err(PyValueError::new_err(
+            "widening exponents must be between 0 and 1",
+        ));
+    }
+    if !(1..=64).contains(&max_actions) {
+        return Err(PyValueError::new_err(
+            "max_actions must be between 1 and 64",
+        ));
+    }
+    let policy = SearchPolicy {
+        our_widening,
+        opp_widening,
+        max_actions,
+        virtual_loss: u32::from(virtual_loss),
+    };
     let budget = Duration::from_millis(milliseconds - (milliseconds / 20).min(20));
     let mut worlds = Vec::new();
     for (i, s) in states.iter().enumerate() {
         let state = std::panic::catch_unwind(|| state::State::deserialize(s.trim()))
             .map_err(|_| PyValueError::new_err("invalid Foul Play state"))?;
         worlds.push(
-            World::new(state, turn, seen.as_ref().map_or([0, 0], |v| v[i]))
+            World::new(state, turn, seen.as_ref().map_or([0, 0], |v| v[i]), policy)
                 .map_err(PyValueError::new_err)?,
         );
     }
@@ -175,6 +195,13 @@ fn search<'py>(
     let visits = depths.iter().sum::<u32>();
     debug_assert_eq!(visits, results.iter().map(|r| r.0).sum::<u32>());
     let result = PyDict::new(py);
+    result.set_item(
+        "root_actions_visited",
+        results
+            .iter()
+            .map(|r| r.1.iter().filter(|a| a.2 > 0).count())
+            .collect::<Vec<_>>(),
+    )?;
     result.set_item("worlds", results)?;
     result.set_item(
         "sample_visits",
@@ -220,6 +247,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("SEARCH_API_VERSION", 2)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

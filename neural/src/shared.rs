@@ -13,6 +13,21 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
+pub struct SearchPolicy {
+    pub our_widening: f64,
+    pub opp_widening: f64,
+    pub max_actions: usize,
+    pub virtual_loss: u32,
+}
+
+impl SearchPolicy {
+    fn width(&self, visits: u32, legal: usize, exponent: f64) -> usize {
+        let k = (visits.max(1) as f64).powf(exponent).ceil() as usize;
+        k.min(self.max_actions).min(legal)
+    }
+}
+
 // The history is implicit in the parent. Never key a decision by private
 // spreads, opponent command indices, exact hidden HP, or a hash alone.
 #[derive(Hash, PartialEq, Eq)]
@@ -69,22 +84,34 @@ struct Binding {
 
 struct Step<'a> {
     parent: &'a Node,
+    virtual_loss: u32,
     binding: Rc<Binding>,
     i: usize,
     j: usize,
 }
 
 impl Step<'_> {
-    fn reserve(&self) {
+    fn reserved_arms(&self) -> [&MoveNode; 2] {
         let options = self.parent.options.get().unwrap();
+        let ours = match &self.binding.public {
+            Some(d) => d.arms.get().unwrap(),
+            None => &options.s1,
+        };
+        [&ours[self.i], &options.s2[self.j]]
+    }
+
+    fn reserve(&self) {
+        // One pending walk counts once for widening, independently of
+        // the number of temporary zero-score visits on the chosen arms.
         self.binding.pending.set(self.binding.pending.get() + 1);
         if let Some(d) = &self.binding.public {
-            d.arms.get().unwrap()[self.i].add_virtual_loss();
             d.pending.set(d.pending.get() + 1);
-        } else {
-            options.s1[self.i].add_virtual_loss();
         }
-        options.s2[self.j].add_virtual_loss();
+        if self.virtual_loss > 0 {
+            for arm in self.reserved_arms() {
+                arm.visits.fetch_add(self.virtual_loss, Ordering::AcqRel);
+            }
+        }
     }
 
     fn backup(&self, score: f32) {
@@ -103,19 +130,20 @@ impl Step<'_> {
 
 impl Drop for Step<'_> {
     fn drop(&mut self) {
-        let options = self.parent.options.get().unwrap();
         self.binding.pending.set(self.binding.pending.get() - 1);
         if let Some(d) = &self.binding.public {
-            d.arms.get().unwrap()[self.i].remove_virtual_loss();
             d.pending.set(d.pending.get() - 1);
-        } else {
-            options.s1[self.i].remove_virtual_loss();
         }
-        options.s2[self.j].remove_virtual_loss();
+        if self.virtual_loss > 0 {
+            for arm in self.reserved_arms() {
+                arm.visits.fetch_sub(self.virtual_loss, Ordering::AcqRel);
+            }
+        }
     }
 }
 
 pub struct World {
+    policy: SearchPolicy,
     shared: bool,
     bindings: RefCell<HashMap<usize, Rc<Binding>>>,
     pub hits: Cell<usize>,
@@ -228,7 +256,12 @@ impl World {
         self.children.len()
     }
 
-    pub fn new(mut state: State, turn: u16, seen: [u8; 2]) -> Result<Self, String> {
+    pub fn new(
+        mut state: State,
+        turn: u16,
+        seen: [u8; 2],
+        policy: SearchPolicy,
+    ) -> Result<Self, String> {
         let adapter = Adapter::new(&state, turn)?;
         let trace = Trace::root(&state, seen);
         // Unpicked sheet members exist only in the observation context.
@@ -257,6 +290,7 @@ impl World {
         }
         let root = Node::new_root(a, b);
         Ok(Self {
+            policy,
             shared: false,
             bindings: RefCell::new(HashMap::from([(root.as_key(), Rc::default())])),
             hits: Cell::new(0),
@@ -511,7 +545,7 @@ impl<'a> Walk<'a> {
                 binding
             };
 
-            // Use the engine's original FPU, widening and UCB on each side,
+            // Use the engine's original FPU and UCB on each side,
             // with separate parent counts for public and private decisions.
             let opts = node.options.get().unwrap();
             // Upstream counts this walk on entry to a child. The adapter
@@ -526,18 +560,18 @@ impl<'a> Walk<'a> {
                 ),
                 None => (&opts.s1, private_n),
             };
-            // Upstream widens only below the root. Pass its UCB routine the
-            // eligible prefix at the root without changing root damage rolls.
-            let select = |arms: &[MoveNode], visits: u32| {
-                let eligible = if node.root {
-                    &arms[..widen_k(visits, arms.len())]
-                } else {
-                    arms
-                };
-                node.maximize_ucb_for_side(eligible, visits.max(1))
+            // The upstream root selector runs the same UCB over its entire
+            // slice. Call it at every depth with our ranked prefix so the
+            // engine never applies a second square-root cutoff to children.
+            let policy = &self.world.policy;
+            let select = |arms: &[MoveNode], visits: u32, exponent: f64| {
+                let k = policy.width(visits, arms.len(), exponent);
+                self.world
+                    .root
+                    .maximize_ucb_for_side(&arms[..k], visits.max(1))
             };
-            let i = select(ours, our_n);
-            let j = select(&opts.s2, private_n);
+            let i = select(ours, our_n, policy.our_widening);
+            let j = select(&opts.s2, private_n, policy.opp_widening);
             let children = &self.world.children;
             let existing = children.get(&(node.as_key(), i, j)).map(|b| b.sample(rng));
             let child = match existing {
@@ -557,6 +591,7 @@ impl<'a> Walk<'a> {
             let child = unsafe { &*child };
             let step = Step {
                 parent: node,
+                virtual_loss: self.world.policy.virtual_loss,
                 binding,
                 i,
                 j,
@@ -603,6 +638,12 @@ mod tests {
             State::deserialize(include_str!("../opening.state").trim()),
             1,
             [0; 2],
+            SearchPolicy {
+                our_widening: 0.5,
+                opp_widening: 0.5,
+                max_actions: MAX_WIDEN,
+                virtual_loss: VIRTUAL_LOSS_VISITS,
+            },
         )
         .unwrap()
     }
@@ -627,7 +668,27 @@ mod tests {
     }
 
     #[test]
+    fn width_is_bounded_at_every_depth() {
+        let policy = SearchPolicy {
+            our_widening: 0.3,
+            opp_widening: 0.25,
+            max_actions: 16,
+            virtual_loss: 1,
+        };
+        assert_eq!(policy.width(0, 60, policy.our_widening), 1);
+        assert_eq!(policy.width(13453, 60, policy.our_widening), 16);
+        assert_eq!(policy.width(3363, 60, policy.opp_widening), 8);
+        assert_eq!(policy.width(13453, 3, policy.our_widening), 3);
+    }
+
+    #[test]
     fn cancellation_releases_all_512_reservations() {
+        for loss in [0, 1, 2, 3, 255] {
+            check_cancellation(loss);
+        }
+    }
+
+    fn check_cancellation(loss: u32) {
         let mut worlds = [fixture(), fixture()];
         let batch = World::root_batch(&worlds, true).unwrap();
         World::install_roots(&mut worlds, true, &vec![1.; batch.actions.len() / 5]);
@@ -639,6 +700,7 @@ mod tests {
             .map(|_| {
                 let step = Step {
                     parent: &w.root,
+                    virtual_loss: loss,
                     binding: binding.clone(),
                     i: 0,
                     j: 0,
@@ -649,10 +711,7 @@ mod tests {
             .collect();
         assert_eq!(binding.pending.get(), 512);
         assert_eq!(public.pending.get(), 512);
-        assert_eq!(
-            arm.visits.load(Ordering::Relaxed),
-            512 * VIRTUAL_LOSS_VISITS
-        );
+        assert_eq!(arm.visits.load(Ordering::Relaxed), 512 * loss);
         drop(pending);
         assert_eq!(binding.pending.get(), 0);
         assert_eq!(public.pending.get(), 0);
@@ -754,9 +813,9 @@ mod tests {
         let opts = w.node.options.get().unwrap();
         assert_eq!(opts.s1[0].move_choice, first);
         assert_eq!(opts.s2[0].move_choice, second);
-        assert_eq!(widen_k(1, 100), 1);
-        assert_eq!(widen_k(25, 100), 5);
-        assert_eq!(widen_k(10000, 100), 64);
+        for n in [1, 25, 10000] {
+            assert_eq!(world.policy.width(n, 100, 0.5), widen_k(n, 100));
+        }
         drop(w);
         assert_eq!(before, world.result());
     }

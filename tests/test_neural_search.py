@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from config import FoulPlayConfig, add_neural_options
+from config import FoulPlayConfig, NeuralSearchOptions, add_neural_options
 from fp.search import main
 from fp.search.helpers import format_decision
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
@@ -45,6 +45,38 @@ def test_neural_options_for_live_and_offline_search():
         for invalid in ("0", "513", "bad"):
             with pytest.raises(SystemExit):
                 parser.parse_args([*args, invalid])
+        base = [*args, "256"]
+        assert NeuralSearchOptions.from_args(
+            parser.parse_args(base)
+        ) == NeuralSearchOptions(0.30, 0.25, 16, 1, 16384)
+        custom = [
+            *base,
+            "--neural-our-widening",
+            "0.40",
+            "--neural-opp-widening",
+            "0.35",
+            "--neural-max-actions",
+            "8",
+            "--neural-virtual-loss",
+            "0",
+            "--neural-cache-size",
+            "2048",
+        ]
+        assert NeuralSearchOptions.from_args(
+            parser.parse_args(custom)
+        ) == NeuralSearchOptions(0.40, 0.35, 8, 0, 2048)
+        for option, bad in [
+            ("our-widening", "nan"),
+            ("opp-widening", "1.1"),
+            ("our-widening", "-0.1"),
+            ("max-actions", "0"),
+            ("max-actions", "65"),
+            ("virtual-loss", "-1"),
+            ("virtual-loss", "256"),
+            ("cache-size", "0"),
+        ]:
+            with pytest.raises(SystemExit):
+                parser.parse_args([*base, "--neural-" + option, bad])
         if live:
             assert parser.parse_args([]).neural_samples == 4
             assert parser.parse_args([]).neural_samples_per_bring is None
@@ -174,6 +206,53 @@ def test_neural_root_order_and_widening(native):
     assert all(n == 0 for _, _, n in shared[2:])
 
 
+def test_configurable_widening_and_virtual_loss(native):
+    import numpy as np
+
+    def predict(*args):
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    def run(**options):
+        result = native.search(
+            [OPENING],
+            predict,
+            milliseconds=0,
+            iterations=512,
+            batch_size=128,
+            seed=42,
+            **options,
+        )
+        visits, ours, theirs = result["worlds"][0]
+        for side in (ours, theirs):
+            assert sum(n for _, _, n in side) == visits == 512
+        counts = (sum(n > 0 for _, _, n in ours), sum(n > 0 for _, _, n in theirs))
+        assert result["root_actions_visited"] == [counts[0]]
+        return counts, (result["worlds"], result["depth_counts"])
+
+    counts, default = run()
+    assert 1 < counts[0] <= 7 and 1 < counts[1] <= 5
+    assert (
+        default
+        == run(our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1)[1]
+    )
+    assert run(our_widening=1, opp_widening=0, max_actions=6, virtual_loss=2)[0] == (
+        6,
+        1,
+    )
+    assert run(our_widening=0, opp_widening=1, max_actions=4, virtual_loss=3)[0] == (
+        1,
+        4,
+    )
+    assert run(max_actions=1, virtual_loss=0)[0] == (1, 1)
+    for invalid in (
+        dict(our_widening=float("nan")),
+        dict(opp_widening=1.1),
+        dict(max_actions=0),
+    ):
+        with pytest.raises(ValueError):
+            run(**invalid)
+
+
 def test_root_uses_private_opponent_rankings(native):
     import numpy as np
 
@@ -284,6 +363,8 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
     monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", str(path))
     monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
     monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
+    settings = NeuralSearchOptions(0.35, 0.30, 8, 2, 256)
+    monkeypatch.setattr(FoulPlayConfig, "neural_search_options", settings)
     monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
     monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 250, raising=False)
     battle = turn_battle
@@ -301,6 +382,7 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
         choice = main.find_best_move(battle)
         assert neural.configured_model() is neural.configured_model()
         assert neural.configured_model().batch_size == 8
+        assert neural.configured_model().search_options == settings
     finally:
         neural.load_model.cache_clear()
         torch.set_num_threads(original_threads)
@@ -400,6 +482,15 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         np.testing.assert_allclose(rank(pairs[::-1]), probs[::-1])
         np.testing.assert_array_equal(rank(pairs[:1]), [1.0])
         assert cache.hits >= 6
+        # If the cache is smaller than one policy batch, chunk at row
+        # boundaries and restore the original value and action order.
+        tiny = InferenceCache(model, capacity=1)
+        full = InferenceCache(model, capacity=16)
+        np.testing.assert_allclose(
+            tiny(*root), full(*root), atol=0.002 if device == "mps" else 1e-5
+        )
+        assert tiny.max_encoder_batch == 1
+        assert tiny.evictions >= 1
         # Insert A, B, refresh A, then insert C. Only B should be evicted.
         small = InferenceCache(model, capacity=2)
         row = [a.reshape(2, -1)[0].copy() for a in leaf[:4]]
@@ -434,6 +525,8 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         model.batch_size = 16
         report = search([OPENING], model, milliseconds=0, iterations=64)
         assert report["simulations"] == 64
+        assert report["cache_size"] == 16384
+        assert report["max_actions"] == 16
         assert set(moves_seen) == {device}
         assert {d for d, _ in batches_seen} == {device}
         assert report["encoder_batches"] == len(batches_seen)

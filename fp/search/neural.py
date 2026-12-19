@@ -1,6 +1,7 @@
 """Optional post-preview search with Foul Play's native shared-tree policy."""
 
 import argparse
+from dataclasses import asdict
 from copy import deepcopy
 from functools import lru_cache
 from itertools import combinations
@@ -13,7 +14,7 @@ from time import perf_counter
 
 from poke_engine import MctsResult, MctsSideResult
 
-from config import FoulPlayConfig, add_neural_options
+from config import FoulPlayConfig, NeuralSearchOptions, add_neural_options
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 
 logger = logging.getLogger(__name__)
@@ -42,16 +43,28 @@ def tune_batch_size(model, *, live):
 
 @lru_cache(maxsize=1)
 def load_model(
-    checkpoint, precision, threads, device="cpu", batch_size=None, *, live=False
+    checkpoint,
+    precision,
+    threads,
+    device="cpu",
+    batch_size=None,
+    *,
+    live=False,
+    options=NeuralSearchOptions(),
 ):
     import fp_neural
     from fp.search.neural_model import Evaluator, ve
 
+    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 2:
+        raise RuntimeError(
+            "Rebuild the fp_neural extension with 'make neural' for configurable MCTS"
+        )
     if fp_neural.OBS_VERSION != ve.OBS_VERSION:
         raise ValueError(
             "rebuild fp-neural with the matching model observation encoder"
         )
-    model = Evaluator(checkpoint, precision, threads, device)
+    model = Evaluator(checkpoint, precision, threads, device, options=options)
+    logger.info("Neural search settings %s", options)
     if batch_size is None:
         batch_size = "auto" if model.device == "mps" else 32
     if batch_size == "auto":
@@ -82,13 +95,20 @@ def search(states, model, **budget):
     from fp.search.neural_model import Evaluator, InferenceCache
 
     # Plain prediction callbacks do not expose the model's intermediate tensors.
-    cache = InferenceCache(model) if isinstance(model, Evaluator) else None
-    if cache is not None:
+    cache = None
+    if isinstance(model, Evaluator):
+        settings = asdict(model.search_options)
+        for key in settings:
+            if key in budget:
+                settings[key] = budget.pop(key)
+        cache = InferenceCache(model, capacity=settings["cache_size"])
+        budget.update({k: v for k, v in settings.items() if k != "cache_size"})
         budget.setdefault("batch_size", model.batch_size)
     result = fp_neural.search(states, cache or model, **budget)
     result["inference_hits"] = cache.hits if cache is not None else 0
     if cache is not None:
         result.update(
+            **settings,
             inference_evictions=cache.evictions,
             encoder_batches=cache.encoder_batches,
             mean_encoder_batch=cache.encoded_states / max(1, cache.encoder_batches),
@@ -113,6 +133,7 @@ def configured_model():
         FoulPlayConfig.neural_device,
         FoulPlayConfig.neural_batch_size,
         live=True,
+        options=FoulPlayConfig.neural_search_options,
     )
 
 
@@ -233,6 +254,7 @@ def main():
         args.neural_threads,
         args.neural_device,
         args.neural_batch_size,
+        options=NeuralSearchOptions.from_args(args),
     )
     result = search(
         [args.state.read_text()],
