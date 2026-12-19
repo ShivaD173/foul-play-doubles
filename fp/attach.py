@@ -11,6 +11,7 @@ from data.pkmn_sets import SmogonSets
 from fp.battle import Battle
 from fp.battle_modifier import process_battle_updates, update_battle
 from fp.coach import advise
+from fp.live_decision import choice_sent
 from fp.helpers import calculate_stats
 from fp.search.poke_engine_helpers import check_md_engine
 from teams.team_converter import packed_to_dict
@@ -130,7 +131,7 @@ async def _watch(client, room):
         ):
             print(f"Battle ended | {room}", flush=True)
             return
-        sent = any(line.startswith("|sentchoice|") for line in lines)
+        sent = choice_sent(message)
         # In a new game both players can agree to show sheets after the
         # initial preview request. A reconnect normally supplies them first.
         if waiting_preview and any(line.startswith("|showteam|") for line in lines):

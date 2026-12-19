@@ -47,7 +47,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1, cancelled=None))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -65,6 +65,7 @@ fn search<'py>(
     opp_widening: f64,
     max_actions: usize,
     virtual_loss: u8,
+    cancelled: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -136,8 +137,18 @@ fn search<'py>(
     let mut depths = [0u32; 7];
     let mut estimate = Duration::ZERO;
     let limit = if forced { 0 } else { limit };
+    let mut next_poll = start;
     while started < limit || !active.is_empty() {
         let before = Instant::now();
+        // Even fully cached endgames can run for seconds without calling infer.
+        if let Some(stop) = cancelled {
+            if before >= next_poll {
+                if stop.call0()?.is_truthy()? {
+                    break;
+                }
+                next_poll = before + Duration::from_millis(20);
+            }
+        }
         let mut target = batch_size;
         if milliseconds > 0 {
             if started == 0 {
@@ -257,7 +268,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 4)?;
+    m.add("SEARCH_API_VERSION", 5)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

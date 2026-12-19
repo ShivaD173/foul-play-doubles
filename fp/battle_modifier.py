@@ -2916,8 +2916,9 @@ def _do_check(
     if check_type == "damage_received":
         target_move = None if bot_went_first else opponent_slot.last_used_move.move
     elif check_type == "damage_dealt":
-        # A human's unrevealed choice is unknown in coach mode.
-        target_move = damage_dealt.target_slot.last_selected_move.move
+        # A human may have played this turn without a bot selection.
+        selected = damage_dealt.target_slot.last_selected_move
+        target_move = selected.move if selected.turn == battle_copy.turn else None
     else:
         raise ValueError("Invalid check_type: {}".format(check_type))
 
@@ -3274,6 +3275,9 @@ def update_battle(battle: Battle, msg: str):
 
         action = split_msg[1].strip()
         if action == "request":
+            if len(split_msg) < 3 or split_msg[2] in ("", "null"):
+                battle.wait = True
+                return False
             request(battle, split_msg)
             process_battle_updates(battle)
             _confirm_reserves(battle)

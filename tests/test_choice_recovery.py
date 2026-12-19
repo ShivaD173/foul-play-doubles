@@ -48,6 +48,8 @@ def test_invalid_choice_gets_one_server_generated_legal_choice():
     [
         ">battle-other\n|error|[Invalid choice] bad target",
         ">battle-test\n|error|Access denied",
+        ">battle-test\n|error|[Invalid choice] Sorry, too late to make a different move; the next turn has already started",
+        ">battle-test\n|error|[Invalid choice] There's nothing to choose",
         ">battle-test\n|inactive|Time left: 55 sec",
     ],
 )

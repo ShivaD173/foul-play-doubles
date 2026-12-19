@@ -242,10 +242,11 @@ def test_live_preview_uses_confirmed_four_and_switch_indices(monkeypatch, confir
     monkeypatch.setattr(FoulPlayConfig, "coach", False)
     monkeypatch.setattr(
         run_battle,
-        "find_best_move_teampreview",
+        "search_team_preview",
         lambda _: ("arcanine,raichu", "garchomp,dragonite"),
     )
     client = AsyncMock()
+    monkeypatch.setattr(run_battle, "select_move_from_mcts_results", lambda pair: pair)
     asyncio.run(run_battle.handle_team_preview(b, client))
     client.send_message.assert_awaited_once_with("battle-test", ["/team 3426|1"])
 
@@ -278,7 +279,8 @@ def test_live_preview_uses_confirmed_four_and_switch_indices(monkeypatch, confir
             assert user.reserve[0].get_move("zapcannon")
         return f"switch {names[2]}", f"switch {names[3]}"
 
-    monkeypatch.setattr(run_battle, "find_best_move", choose)
+    monkeypatch.setattr(run_battle, "select_move_from_mcts_results", lambda pair: pair)
+    monkeypatch.setattr(run_battle, "search_turn", choose)
     assert asyncio.run(run_battle.async_pick_move(b)) == ("switch 3", "switch 4")
 
 

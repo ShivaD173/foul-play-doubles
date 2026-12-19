@@ -191,7 +191,11 @@ def select_move_from_mcts_results(mcts_results):
     return choice
 
 
-def get_result_from_mcts(state: str, search_time_ms: int, index: int) -> MctsResult:
+def get_result_from_mcts(
+    state: str, search_time_ms: int, index: int, stop=None
+) -> MctsResult | None:
+    if stop is not None and stop.poll():
+        return None
     poke_engine_state = PokeEngineState.from_string(state)
     return monte_carlo_tree_search(poke_engine_state, search_time_ms)
 
@@ -273,12 +277,14 @@ def get_result_from_teampreview_mcts(
     )
 
 
-def collect_mcts_results(futures):
+def collect_mcts_results(futures, stop=None):
     # Spawned workers do not inherit the bot's logging handlers. Log in the
     # parent so output continues to follow the current battle's log file.
     results = []
     for future, chance, index in futures:
         result = future.result()
+        if stop is not None and stop.poll():
+            return None
         logger.log(VERBOSE, "Iterations %s: %s", index, result.total_visits)
         log_root_actions(result, index)
         results.append((result, chance, index))
@@ -294,7 +300,7 @@ def find_best_move(battle):
     return select_move_from_mcts_results(search_turn(battle))
 
 
-def search_turn(battle):
+def search_turn(battle, *, stop=None):
     forced = only_turn_action(battle)
     if forced is not None:
         logger.info("Only one action, skipping MCTS: %s", forced)
@@ -303,7 +309,7 @@ def search_turn(battle):
     if FoulPlayConfig.neural_checkpoint:
         from fp.search.neural import search_samples
 
-        return search_samples(battle)
+        return search_samples(battle, stop=stop)
 
     num_teams = 4
     parallelism = FoulPlayConfig.parallelism
@@ -323,18 +329,18 @@ def search_turn(battle):
         state = battle_to_poke_engine_state(b).to_string()
         logger.log(TRACE, "Standard MCTS state %s: %s", index, state)
         fut = executor.submit(
-            get_result_from_mcts, state, search_time_per_battle, index
+            get_result_from_mcts, state, search_time_per_battle, index, stop
         )
         futures.append((fut, chance, index))
 
-    return collect_mcts_results(futures)
+    return collect_mcts_results(futures, stop)
 
 
 def find_best_move_teampreview(battle):
     return select_move_from_mcts_results(search_team_preview(battle))
 
 
-def search_team_preview(battle):
+def search_team_preview(battle, *, stop=None):
     started = getattr(battle, "preview_started_at", None)
     if started is None:
         started = monotonic()
@@ -372,6 +378,8 @@ def search_team_preview(battle):
         jobs.append((state, tp_filter, chance))
 
     results = _run_preview_jobs(jobs, deadline, FoulPlayConfig.search_time_ms)
+    if stop is not None and stop.poll():
+        return None
     for result, _, index in results:
         log_root_actions(result, index)
     logger.info(

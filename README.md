@@ -70,6 +70,18 @@ Percentages describe how often the bot would select each pair after its
 These percentages do not estimate your chance of winning. The coach uses the
 four Pokémon you actually bring. It works with standard and neural search.
 
+### Taking over a turn during autoplay
+
+You can play a turn in your browser while the bot searches. Once Showdown
+reports a submitted choice, battle action or new request, the bot discards
+the old result and resumes on the next open request. This also covers team
+preview and forced switches. Neural search stops between batches. Active
+standard MCTS workers can finish in the background.
+
+Showdown may keep a click in another window private until both players
+have chosen. Use `--coach` if you need full control while waiting for the
+opponent.
+
 ## Battle logging
 
 Use `--log-level` for the console. To keep the console concise and save a

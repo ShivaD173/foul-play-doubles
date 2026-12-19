@@ -22,6 +22,19 @@ class ChoiceRecovery:
         ]
         if not errors or battle.wait or battle.rqid is None:
             return False
+        # A click from another window can reach Showdown just before our
+        # submission. Never apply a default to the following request.
+        if any(
+            line.startswith(
+                (
+                    "|error|[Invalid choice] Sorry, too late",
+                    "|error|[Invalid choice] There's nothing to choose",
+                )
+            )
+            for line in errors
+        ):
+            logger.info("Showdown closed the previous request. Skipping recovery.")
+            return False
         reason = "\n".join(errors)
         if self.fallback_rqid == battle.rqid:
             raise RuntimeError(

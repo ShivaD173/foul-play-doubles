@@ -10,10 +10,15 @@ from data.pkmn_sets import SmogonSets
 from fp.battle import LastUsedMove, Pokemon, Battle, BattleData
 from fp.choice_recovery import ChoiceRecovery
 from fp.coach import advise
+from fp.live_decision import BattleInbox, choice_sent
 from fp.search.helpers import format_decision, requested_choice
 from fp.battle_modifier import async_update_battle
 from fp.helpers import normalize_name
-from fp.search.main import find_best_move, find_best_move_teampreview
+from fp.search.main import (
+    search_turn,
+    search_team_preview,
+    select_move_from_mcts_results,
+)
 
 from fp.websocket_client import PSWebsocketClient
 
@@ -44,15 +49,26 @@ def extract_battle_factory_tier_from_msg(msg):
     return normalize_name(tier_name)
 
 
-async def async_pick_move_teampreview(battle):
+async def _choose(battle, search, inbox):
+    if inbox is None:
+        results = await asyncio.to_thread(search, battle)
+    else:
+        results = await inbox.search(battle, search)
+        if results is None:
+            return None
+    # Only sample, log and remember a choice for a still-open request.
+    return select_move_from_mcts_results(results)
+
+
+async def async_pick_move_teampreview(battle, inbox=None):
     battle_copy = deepcopy(battle)
     if not battle_copy.team_preview:
         battle_copy.user.update_from_request_json(battle_copy.request_json)
 
-    loop = asyncio.get_event_loop()
-    choice_a, choice_b = await loop.run_in_executor(
-        None, find_best_move_teampreview, battle_copy
-    )
+    choice = await _choose(battle_copy, search_team_preview, inbox)
+    if choice is None:
+        return None
+    choice_a, choice_b = choice
     switch_a, faint_1 = choice_a.split(",")
     switch_b, faint_2 = choice_b.split(",")
     logger.info(f"Leads: {switch_a}, {switch_b}")
@@ -61,13 +77,15 @@ async def async_pick_move_teampreview(battle):
     return (switch_a, switch_b), (faint_1, faint_2)
 
 
-async def async_pick_move(battle):
+async def async_pick_move(battle, inbox=None):
     battle_copy = deepcopy(battle)
     if not battle_copy.team_preview:
         battle_copy.user.update_from_request_json(battle_copy.request_json)
 
-    loop = asyncio.get_event_loop()
-    choice_a, choice_b = await loop.run_in_executor(None, find_best_move, battle_copy)
+    choice = await _choose(battle_copy, search_turn, inbox)
+    if choice is None:
+        return None
+    choice_a, choice_b = choice
 
     def prepare_choice(slot, search_slot, choice):
         choice = requested_choice(battle_copy, search_slot, choice)
@@ -82,7 +100,7 @@ async def async_pick_move(battle):
     )
 
 
-async def handle_team_preview(battle, ps_websocket_client):
+async def handle_team_preview(battle, ps_websocket_client, inbox=None):
     battle_copy = deepcopy(battle)
     battle_copy.user.slot_a.active = Pokemon.get_dummy()
     battle_copy.user.slot_b.active = Pokemon.get_dummy()
@@ -94,9 +112,10 @@ async def handle_team_preview(battle, ps_websocket_client):
         await advise(battle_copy)
         return
 
-    (switch_a, switch_b), (faint_1, faint_2) = await async_pick_move_teampreview(
-        battle_copy
-    )
+    choice = await async_pick_move_teampreview(battle_copy, inbox)
+    if choice is None:
+        return
+    (switch_a, switch_b), (faint_1, faint_2) = choice
 
     # Keep all six builds until the opening switches and private request
     # confirm the lineup. The submitted choice can change before play starts.
@@ -177,7 +196,7 @@ async def get_first_request_json(
             battle.request_json = user_json
             battle.user.initialize_first_turn_user_from_json(user_json)
             battle.rqid = user_json[constants.RQID]
-            return
+            return choice_sent(msg)
 
 
 async def start_standard_battle(
@@ -186,6 +205,7 @@ async def start_standard_battle(
     first_battle,
     all_battle_data,
     team_dict=None,
+    inbox=None,
 ):
     battle, msg = await start_battle_common(ps_websocket_client, pokemon_battle_type)
     battle.battle_type = constants.STANDARD_BATTLE
@@ -201,7 +221,7 @@ async def start_standard_battle(
     ][0].split("|", 3)[3]
     battle.opponent.from_packed_string(opponent_showteam)
 
-    await get_first_request_json(ps_websocket_client, battle)
+    already_chosen = await get_first_request_json(ps_websocket_client, battle)
     battle.preview_started_at = monotonic()
     battle.user.apply_own_team_data(team_dict)
     # The server's own sheet confirms the nature without replacing live stats.
@@ -227,7 +247,8 @@ async def start_standard_battle(
     battle.user.slot_b.active = None
     if FoulPlayConfig.coach:
         print(f"Showdown room | /join {battle.battle_tag}", flush=True)
-    await handle_team_preview(battle, ps_websocket_client)
+    if not already_chosen:
+        await handle_team_preview(battle, ps_websocket_client, inbox)
     return battle
 
 
@@ -237,6 +258,7 @@ async def start_battle(
     first_battle,
     all_battle_data,
     team_dict=None,
+    inbox=None,
 ):
     battle = await start_standard_battle(
         ps_websocket_client,
@@ -244,6 +266,7 @@ async def start_battle(
         first_battle,
         all_battle_data,
         team_dict=team_dict,
+        inbox=inbox,
     )
 
     if not FoulPlayConfig.coach:
@@ -260,16 +283,18 @@ async def pokemon_battle(
     all_battle_data: list[BattleData],
     team_dict=None,
 ):
+    inbox = BattleInbox(ps_websocket_client)
     battle = await start_battle(
         ps_websocket_client,
         pokemon_battle_type,
         first_battle,
         all_battle_data,
         team_dict=team_dict,
+        inbox=inbox,
     )
     choice_recovery = ChoiceRecovery()
     while True:
-        msg = await ps_websocket_client.receive_message()
+        msg = await inbox.next_message()
         if battle_is_finished(battle.battle_tag, msg):
             if constants.WIN_STRING in msg:
                 winner = msg.split(constants.WIN_STRING)[-1].split("\n")[0].strip()
@@ -298,7 +323,16 @@ async def pokemon_battle(
             await ps_websocket_client.leave_battle(battle.battle_tag)
             return winner, True, battle.battle_data
         else:
+            if not msg.startswith(f">{battle.battle_tag}\n"):
+                continue
+            previous_rqid = battle.rqid
             action_required = await async_update_battle(battle, msg)
+            if choice_sent(msg) or (
+                action_required
+                and battle.rqid == previous_rqid
+                and not battle.request_json.get("update")
+            ):
+                continue
             if FoulPlayConfig.coach:
                 if action_required and not battle.wait:
                     await advise(battle)
@@ -306,6 +340,9 @@ async def pokemon_battle(
             if await choice_recovery.recover(ps_websocket_client, battle, msg):
                 continue
             if action_required and not battle.wait:
-                best_move_a, best_move_b = await async_pick_move(battle)
+                choice = await async_pick_move(battle, inbox)
+                if choice is None:
+                    continue
+                best_move_a, best_move_b = choice
                 best_move = [f"/choose {best_move_a},{best_move_b}", str(battle.rqid)]
                 await ps_websocket_client.send_message(battle.battle_tag, best_move)

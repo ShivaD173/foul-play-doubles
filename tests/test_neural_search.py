@@ -440,7 +440,8 @@ def test_hyper_beam_recharge_in_live_search(native, turn_battle, monkeypatch, in
         assert choices and all(pair[index] == "No Move" for pair in choices)
         return choices[0]
 
-    monkeypatch.setattr(run_battle, "find_best_move", search)
+    monkeypatch.setattr(run_battle, "select_move_from_mcts_results", lambda pair: pair)
+    monkeypatch.setattr(run_battle, "search_turn", search)
     commands = asyncio.run(run_battle.async_pick_move(battle))
     assert commands[index] == "move recharge 1"
     assert commands[1 - index].startswith(("move ", "switch "))
@@ -796,3 +797,40 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert report["mean_encoder_batch"] > 1
     finally:
         torch.set_num_threads(original_threads)
+
+
+def _interruptible_worker(stop, started):
+    import fp_neural
+    import numpy as np
+
+    def evaluate(*args):
+        return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    def cancelled():
+        if not started.closed:
+            started.send(os.getpid())
+            started.close()
+        return stop.poll()
+
+    result = fp_neural.search(
+        [OPENING], evaluate, milliseconds=10000, cancelled=cancelled
+    )
+    return result["elapsed_ms"]
+
+
+def test_manual_choice_frees_dedicated_worker_for_next_turn(native):
+    from multiprocessing import Pipe
+
+    reader, writer = Pipe(duplex=False)
+    ready, started = Pipe(duplex=False)
+    try:
+        with reader, writer, ready, started:
+            worker = get_neural_executor()
+            future = worker.submit(_interruptible_worker, reader, started)
+            assert ready.poll(10)
+            pid = ready.recv()
+            writer.close()
+            assert future.result(timeout=3) < 3000
+            assert worker.submit(os.getpid).result(timeout=3) == pid
+    finally:
+        shutdown_search_executor()

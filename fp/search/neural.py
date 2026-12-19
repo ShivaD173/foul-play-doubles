@@ -56,7 +56,7 @@ def load_model(
     import fp_neural
     from fp.search.neural_model import Evaluator, ve
 
-    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 4:
+    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 5:
         raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
     if fp_neural.OBS_VERSION != ve.OBS_VERSION:
         raise ValueError(
@@ -164,7 +164,11 @@ def warmup_live_search():
     )
 
 
-def _live_search(options, states, deadline, **budget):
+def _live_search(options, states, deadline, stop=None, **budget):
+    if stop is not None:
+        if stop.poll():
+            return None, None
+        budget["cancelled"] = stop.poll
     model = load_model(**options)
     ms = max(1, int((deadline - perf_counter()) * 1000))
     return model.device, search(states, model, milliseconds=ms, **budget)
@@ -226,7 +230,7 @@ def sample_pool(battle, samples_per_bring=None, *, samples=4):
     return list(states), list(masks), schedule
 
 
-def search_samples(battle):
+def search_samples(battle, *, stop=None):
     from fp.search.main import log_root_actions
 
     deadline = perf_counter() + FoulPlayConfig.search_time_ms / 1000
@@ -241,13 +245,15 @@ def search_samples(battle):
         turn=max(1, int(battle.turn)),
         seed=secrets.randbits(64),
     )
-    args = (_model_options(), states, deadline)
+    args = (_model_options(), states, deadline, stop)
     if FoulPlayConfig.neural_device == "cpu":
         device, result = _live_search(*args, **budget)
     else:
         device, result = (
             get_neural_executor().submit(_live_search, *args, **budget).result()
         )
+    if stop is not None and stop.poll():
+        return None
     logger.info(
         "Neural MCTS: %s teams (%s draws), %s iterations, depth counts %s, %.1f ms on %s",
         len(states),

@@ -1,0 +1,123 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from config import FoulPlayConfig, SaveReplay
+from fp import run_battle
+from fp.live_decision import BattleInbox, supersedes
+from tests.test_own_team_knowledge import live_battle, request
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "|sentchoice|move psychic 2, pass",
+        "|switch|p1a: Farigiraf|Farigiraf|100/100",
+        "|move|p2b: Milotic|Scald|p1a: Farigiraf",
+        "|turn|14",
+        "|win|Opponent",
+        "|request|null",
+        '|request|{"rqid":14,"forceSwitch":[true,false]}',
+        '|request|{"rqid":13,"update":true}',
+        '|request|{"rqid":13,"wait":true}',
+    ],
+)
+def test_showdown_supersedes_current_decision(data):
+    assert supersedes(">battle-test\n" + data, "battle-test", 13)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        ">battle-other\n|turn|14",
+        ">battle-test\n|c|Someone|hello |turn|14",
+        ">battle-test\n|inactive|Time left: 30 sec",
+        '>battle-test\n|request|{"rqid":13}',
+        ">battle-test\n|sentchoice|",
+    ],
+)
+def test_unrelated_frames_keep_search_open(message):
+    assert not supersedes(message, "battle-test", 13)
+
+
+def test_manual_psychic_during_search_then_resume_autoplay(monkeypatch):
+    preview = request()
+    team = preview["side"]["pokemon"][:4]
+    team[0].update(
+        ident="p1: Farigiraf",
+        details="Farigiraf, L50",
+        moves=["psychic", "helpinghand", "protect", "trickroom"],
+    )
+    battle = live_battle(preview)
+    battle.user.name, battle.opponent.name = "p1", "p2"
+    battle.turn, battle.rqid = 13, 12
+    battle.team_preview = False
+    monkeypatch.setattr(run_battle, "start_battle", AsyncMock(return_value=battle))
+    monkeypatch.setattr(run_battle.SmogonSets, "save_speed_ranges", lambda _: None)
+    monkeypatch.setattr(FoulPlayConfig, "coach", False)
+    monkeypatch.setattr(FoulPlayConfig, "save_replay", SaveReplay.never, raising=False)
+    monkeypatch.setattr(FoulPlayConfig, "username", "Bot", raising=False)
+
+    def prompt(n):
+        active = [{"moves": [{"id": move} for move in p["moves"]]} for p in team[:2]]
+        req = dict(rqid=n, side=dict(id="p1", pokemon=team), active=active)
+        return ">battle-test\n|request|" + json.dumps(req)
+
+    async def play():
+        loop = asyncio.get_running_loop()
+        messages = asyncio.Queue()
+        messages.put_nowait(prompt(13))
+
+        def search(snapshot, *, stop):
+            if snapshot.rqid == 13:
+                loop.call_soon_threadsafe(
+                    messages.put_nowait,
+                    ">battle-test\n|move|p1a: Farigiraf|Psychic|p2b: Gholdengo\n|turn|14",
+                )
+                loop.call_soon_threadsafe(messages.put_nowait, prompt(14))
+                assert stop.poll(2)
+                return "stale"
+            assert snapshot.turn == snapshot.rqid == 14
+            assert snapshot.user.slot_a.last_used_move.move == "psychic"
+            assert snapshot.user.slot_a.last_selected_move.turn != 13
+            return "current"
+
+        async def send(room, commands):
+            messages.put_nowait(">battle-test\n|win|Bot")
+
+        select = Mock(return_value=("protect", "protect"))
+        monkeypatch.setattr(run_battle, "search_turn", search)
+        monkeypatch.setattr(run_battle, "select_move_from_mcts_results", select)
+        client = SimpleNamespace(
+            receive_message=messages.get,
+            send_message=AsyncMock(side_effect=send),
+            leave_battle=AsyncMock(),
+        )
+        await asyncio.wait_for(
+            run_battle.pokemon_battle(
+                client, "gen9championsvgc2026regmd", "game-bestof3-test", False, []
+            ),
+            4,
+        )
+        select.assert_called_once_with("current")
+        client.send_message.assert_awaited_once_with(
+            "battle-test", ["/choose move protect,move protect", "14"]
+        )
+
+    asyncio.run(play())
+
+
+def test_preview_already_sent_is_not_submitted_again(monkeypatch):
+    battle = live_battle()
+    battle.rqid = 1
+    client = SimpleNamespace(
+        receive_message=AsyncMock(return_value=">battle-test\n|sentchoice|team 1245"),
+        send_message=AsyncMock(),
+    )
+    monkeypatch.setattr(FoulPlayConfig, "coach", False)
+    monkeypatch.setattr(run_battle, "search_team_preview", lambda b, stop: stop.poll(1))
+    asyncio.run(run_battle.handle_team_preview(battle, client, BattleInbox(client)))
+    client.send_message.assert_not_awaited()
