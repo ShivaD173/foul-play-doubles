@@ -21,9 +21,10 @@ def preview_battle(history=None):
 
 def test_all_teams_have_unique_actions_and_four_distinct_indices():
     options = team_preview_options(NAMES, TeamPreviewFilterSide(NAMES))
-    assert len(options) == 180
-    actions = {(a, b, frozenset((c, d))) for a, b, c, d in options}
-    assert len(actions) == 180
+    assert len(options) == 90
+    actions = {(frozenset((a, b)), frozenset((c, d))) for a, b, c, d in options}
+    assert len(actions) == 90
+    assert all(a < b and c < d for a, b, c, d in options)
     assert all(len(set(o)) == 4 and all(0 <= i < 6 for i in o) for o in options)
 
 
@@ -31,7 +32,7 @@ def test_restricted_picks_and_unordered_historical_leads():
     options = team_preview_options(
         NAMES, TeamPreviewFilterSide(NAMES[:4], leads=[("eevee", "pikachu")])
     )
-    assert options == [(0, 1, 2, 3), (1, 0, 2, 3)]
+    assert options == [(0, 1, 2, 3)]
 
 
 def test_indices_follow_serialized_team_order():
@@ -39,7 +40,7 @@ def test_indices_follow_serialized_team_order():
     options = team_preview_options(
         names, TeamPreviewFilterSide(NAMES[:4], leads=[("eevee", "pikachu")])
     )
-    assert {o[:2] for o in options} == {(4, 5), (5, 4)}
+    assert {o[:2] for o in options} == {(4, 5)}
     assert all(set(names[i] for i in o) == set(NAMES[:4]) for o in options)
 
 
@@ -61,16 +62,16 @@ def test_filter_constructor_and_pickle_work_with_compiled_engine():
     assert len(filters) == 2
     for f in filters:
         restored = pickle.loads(pickle.dumps(f))
-        assert len(restored.side_one) == len(restored.side_two) == 180
+        assert len(restored.side_one) == len(restored.side_two) == 90
 
 
-def test_history_restricts_opponents_team_and_both_lead_orders():
+def test_history_restricts_opponent_to_one_lineup():
     history = [BattleData(set(NAMES[:2]), set(NAMES[2:4]), False)]
     filters = get_teampreview_filters(
         preview_battle(history), TeamPreviewFilterSide(NAMES), 2
     )
     assert len(filters) == 2
-    assert all(f.side_two == [[0, 1, 2, 3], [1, 0, 2, 3]] for f in filters)
+    assert all(f.side_two == [[0, 1, 2, 3]] for f in filters)
 
 
 def test_incomplete_history_keeps_known_leads_but_allows_unknown_backups():
@@ -78,19 +79,18 @@ def test_incomplete_history_keeps_known_leads_but_allows_unknown_backups():
     filters = get_teampreview_filters(
         preview_battle(history), TeamPreviewFilterSide(NAMES), 1
     )
-    assert len(filters[0].side_two) == 12
+    assert len(filters[0].side_two) == 6
     assert all(set(o[:2]) == {0, 1} for o in filters[0].side_two)
 
 
-def test_real_team_preview_mcts_accepts_index_filters():
-    battle = preview_battle()
-    filters = get_teampreview_filters(
-        battle, TeamPreviewFilterSide(NAMES[:4], [("pikachu", "eevee")]), 1
-    )[0]
-    # Keep the smoke test small while using the real compiled extension.
-    from poke_engine import TeamPreviewFilters
-
-    filters = TeamPreviewFilters(side_one=filters.side_one, side_two=[(0, 1, 2, 3)])
+@pytest.mark.parametrize("restricted", [False, True])
+def test_real_team_preview_mcts_has_one_root_action_per_lineup(restricted):
+    constraints = TeamPreviewFilterSide(NAMES)
+    history = []
+    if restricted:
+        constraints = TeamPreviewFilterSide(NAMES[:4], [("eevee", "pikachu")])
+        history = [BattleData(set(NAMES[:2]), set(NAMES[2:4]), True)]
+    filters = get_teampreview_filters(preview_battle(history), constraints, 1)[0]
 
     def side():
         return Side(
@@ -113,7 +113,13 @@ def test_real_team_preview_mcts_accepts_index_filters():
     state = State(side_one=side(), side_two=side(), team_preview=True)
     result = get_result_from_teampreview_mcts(state.to_string(), 5, 0, filters)
     assert result.total_visits > 0
-    assert len(result.side_one) == 2
-    assert {
-        tuple(choice.move_choice[0].split(",")[:1]) for choice in result.side_one
-    } == {("pikachu",), ("eevee",)}
+    for rows in (result.side_one, result.side_two):
+        # Inspect the engine's raw actions before selection or coach formatting.
+        lineups = set()
+        for row in rows:
+            leads, omitted = zip(*(choice.split(",") for choice in row.move_choice))
+            lineups.add((frozenset(leads), frozenset(omitted)))
+        assert len(rows) == len(lineups) == (1 if restricted else 90)
+        if restricted:
+            assert lineups == {(frozenset(NAMES[:2]), frozenset(NAMES[4:]))}
+        assert sum(row.visits for row in rows) == result.total_visits

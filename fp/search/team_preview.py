@@ -1,14 +1,14 @@
 """Translate client preview constraints into the engine's indexed team options."""
 
 from dataclasses import dataclass
-from itertools import combinations, permutations
+from itertools import combinations
 
 
 @dataclass
 class TeamPreviewFilterSide:
     """Client-only constraints; this is not a class exported by poke_engine.
 
-    Historical leads are recorded as a set, so either slot order is allowed.
+    Historical leads are matched without regard to slot order.
     """
 
     valid_pokemon: list[str]
@@ -20,9 +20,8 @@ def team_preview_options(
 ) -> list[tuple[int, int, int, int]]:
     """Return [lead A, lead B, backup, backup] using zero-based engine indices.
 
-    Serializer order is the preview reserve order: the first two become active
-    slots and the remaining four remain reserves. Backup order is immaterial
-    to the engine, so avoid searching duplicate actions with reversed backups.
+    Use preview roster order within each pair so the engine creates one
+    MCTS action per lineup. The lead and backup roles remain distinct.
     """
     if len(pokemon_names) != 6 or len(set(pokemon_names)) != 6:
         raise ValueError("Team preview requires six distinct Pokemon")
@@ -36,7 +35,7 @@ def team_preview_options(
         else {frozenset(pair) for pair in constraints.leads}
     )
     options = []
-    for lead_a, lead_b in permutations(allowed_indices, 2):
+    for lead_a, lead_b in combinations(allowed_indices, 2):
         if (
             lead_pairs is not None
             and frozenset((pokemon_names[lead_a], pokemon_names[lead_b]))

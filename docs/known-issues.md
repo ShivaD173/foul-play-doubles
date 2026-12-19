@@ -89,8 +89,10 @@ zero-based four-Pokemon index options. It does **not** export
 `TeamPreviewFilterSide`. The client previously imported an obsolete engine API
 and failed at startup with that ImportError. It now keeps its named constraints
 in `fp/search/team_preview.py` and converts them to the engine's indexed API.
-Historical unordered lead pairs allow both slot orders, while equivalent backup
-orders are not duplicated. Filters remain serializable for process workers.
+The client uses roster order within both the lead and backup pairs before
+MCTS starts. Each unrestricted side has 15 lead pairs and six backup pairs per
+lead pair, for 90 root actions. Historical lead restrictions accept either order.
+Filters remain serializable for process workers.
 
 Preview parallelism is also clamped to at least one sample/worker, so a configured
 `--search-parallelism 1` no longer produces a zero-worker preview search. This

@@ -52,9 +52,9 @@ in Showdown. Coach mode leaves the timer alone and never submits a default
 choice after a rejection.
 
 The terminal shows the five most likely distinct preview lineups and every
-eligible turn choice, highest probability first. At preview, the coach adds
-the probabilities of all orders with the same two leads and the same two
-reserves before ranking lineups. For example,
+eligible turn choice, highest probability first. At preview, MCTS searches
+each combination of two leads and two reserves once per side, using roster
+order within each pair. An unrestricted team has 90 choices. For example,
 
 ```text
 Coach | Turn 1 | Bot selection probability
@@ -63,8 +63,7 @@ Coach | Turn 1 | Bot selection probability
 ```
 
 Percentages describe how often the bot would select each pair after its
-85% visit cutoff and softmax. At preview, a single lineup can reach 100%
-even if multiple orders qualified.
+85% visit cutoff and softmax.
 These percentages do not estimate your chance of winning. The coach uses the
 four Pokémon you actually bring. It works with standard and neural search.
 Use `--log-level INFO` to include search diagnostics and raw visit shares.
