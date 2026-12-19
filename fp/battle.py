@@ -268,10 +268,20 @@ class Slot:
             constants.CAN_TERASTALLIZE, False
         )
 
+        # Showdown replaces the entire move menu during a forced recharge.
+        # Keep the real moves and PP for subsequent turns in the search.
+        moves = my_active_pkmn[constants.MOVES]
+        if len(moves) == 1 and moves[0][constants.ID] == "recharge":
+            if "mustrecharge" not in self.active.volatile_statuses:
+                self.active.volatile_statuses.append("mustrecharge")
+            return
+        if "mustrecharge" in self.active.volatile_statuses:
+            self.active.volatile_statuses.remove("mustrecharge")
+
         # request JSON gives detailed information about the moves
         # available to the active pkmn. Take those as the source of truth
         self.active.moves.clear()
-        for index, move in enumerate(my_active_pkmn[constants.MOVES]):
+        for index, move in enumerate(moves):
             # hidden power's ID is always 'hiddenpower' regardless of the type
             # parse it separately from the 'move' key
             if move[constants.ID] == constants.HIDDEN_POWER:

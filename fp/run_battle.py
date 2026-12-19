@@ -66,19 +66,25 @@ async def async_pick_move(battle):
 
     loop = asyncio.get_event_loop()
     choice_a, choice_b = await loop.run_in_executor(None, find_best_move, battle_copy)
-    battle.user.slot_a.last_selected_move = LastUsedMove(
-        battle.user.slot_a.active.name,
-        choice_a.split(",")[0],
-        battle.turn,
+
+    def prepare_choice(slot, search_slot, choice):
+        # The engine uses No Move for both recharge and ordinary passes.
+        # Showdown requires an explicit move only on a recharge turn.
+        if (
+            choice == "No Move"
+            and not any(battle.force_switch)
+            and "mustrecharge" in search_slot.active.volatile_statuses
+        ):
+            choice = "recharge"
+        slot.last_selected_move = LastUsedMove(
+            slot.active.name, choice.split(",")[0], battle.turn
+        )
+        return format_decision(battle_copy, search_slot, choice)
+
+    return (
+        prepare_choice(battle.user.slot_a, battle_copy.user.slot_a, choice_a),
+        prepare_choice(battle.user.slot_b, battle_copy.user.slot_b, choice_b),
     )
-    battle.user.slot_b.last_selected_move = LastUsedMove(
-        battle.user.slot_b.active.name,
-        choice_b.split(",")[0],
-        battle.turn,
-    )
-    decision_a = format_decision(battle_copy, battle_copy.user.slot_a, choice_a)
-    decision_b = format_decision(battle_copy, battle_copy.user.slot_b, choice_b)
-    return decision_a, decision_b
 
 
 async def handle_team_preview(battle, ps_websocket_client):

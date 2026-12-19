@@ -1,6 +1,7 @@
 """Optional integration tests with the Mega extension and real Foul Play states."""
 
 import argparse
+import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -366,21 +367,9 @@ def turn_battle(monkeypatch):
     return battle
 
 
-def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
-    import numpy as np
-    from fp.search import neural
-
-    battle = turn_battle
-    battle.turn = 5
-    battle.force_switch = (False, True)
-    user = battle.user
-    team = [user.slot_a.active, user.slot_b.active, *user.reserve[:2]]
-    # The second active just fainted. One earlier KO is already on the bench.
-    for i in (1, 2):
-        team[i].hp = 0
-    maxima = [p.max_hp for p in team]
-    request = {
-        "forceSwitch": list(battle.force_switch),
+def _turn_request(team, **options):
+    return {
+        **options,
         "side": {
             "pokemon": [
                 {
@@ -397,6 +386,87 @@ def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
             ]
         },
     }
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_hyper_beam_recharge_in_live_search(native, turn_battle, monkeypatch, index):
+    import numpy as np
+    from fp import run_battle
+    from fp.battle import LastUsedMove, Pokemon
+    from fp.search import neural
+
+    battle = turn_battle
+    battle.turn = 4
+    user = battle.user
+    slots = (user.slot_a, user.slot_b)
+    slot = slots[index]
+    slot.active = sylveon = Pokemon("sylveon", 50)
+    sylveon.ability = "pixilate"
+    sylveon.item = "throatspray"
+    for name in ("hypervoice", "hyperbeam", "detect", "quickattack"):
+        sylveon.add_move(name)
+    sylveon.get_move("hyperbeam").current_pp = 4
+    slot.last_used_move = LastUsedMove("sylveon", "hyperbeam", 3)
+    team = [user.slot_a.active, user.slot_b.active, *user.reserve[:2]]
+    menus = [
+        {"moves": [{"id": m.name, "pp": m.current_pp} for m in p.moves]}
+        for p in team[:2]
+    ]
+    normal = menus[index]
+    menus[index] = {"moves": [{"move": "Recharge", "id": "recharge"}], "trapped": True}
+    battle.request_json = _turn_request(team, active=menus)
+
+    def search(copy):
+        active = (copy.user.slot_a, copy.user.slot_b)[index].active
+        assert active.volatile_statuses.count("mustrecharge") == 1
+        assert [{"id": m.name, "pp": m.current_pp} for m in active.moves] == normal[
+            "moves"
+        ]
+        states, masks, schedule = neural.sample_pool(copy)
+
+        def predict(*args):
+            return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+        result = native.search(
+            states,
+            predict,
+            seen=masks,
+            schedule=schedule,
+            turn=4,
+            milliseconds=0,
+            iterations=32,
+        )
+        choices = [pair for pair, _, visits in result["worlds"][0][1] if visits]
+        assert choices and all(pair[index] == "No Move" for pair in choices)
+        return choices[0]
+
+    monkeypatch.setattr(run_battle, "find_best_move", search)
+    commands = asyncio.run(run_battle.async_pick_move(battle))
+    assert commands[index] == "move recharge 1"
+    assert commands[1 - index].startswith(("move ", "switch "))
+    assert slot.last_selected_move.move == "recharge"
+    assert "mustrecharge" not in sylveon.volatile_statuses
+
+    user.update_from_request_json(battle.request_json)
+    menus[index] = normal
+    user.update_from_request_json(battle.request_json)
+    assert "mustrecharge" not in sylveon.volatile_statuses
+
+
+def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
+    import numpy as np
+    from fp.search import neural
+
+    battle = turn_battle
+    battle.turn = 5
+    battle.force_switch = (False, True)
+    user = battle.user
+    team = [user.slot_a.active, user.slot_b.active, *user.reserve[:2]]
+    # The second active just fainted. One earlier KO is already on the bench.
+    for i in (1, 2):
+        team[i].hp = 0
+    maxima = [p.max_hp for p in team]
+    request = _turn_request(team, forceSwitch=list(battle.force_switch))
     user.update_from_request_json(request)
     states, masks, schedule = neural.sample_pool(battle)
 
