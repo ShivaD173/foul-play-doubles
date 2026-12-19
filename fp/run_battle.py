@@ -97,14 +97,14 @@ async def handle_team_preview(battle, ps_websocket_client):
         battle_copy
     )
 
+    # Keep all six builds until the opening switches and private request
+    # confirm the lineup. The submitted choice can change before play starts.
     lead_indices = []
     take_in_reserve_indices = []
     for pkmn in battle.user.reserve:
         if pkmn.name in [faint_1, faint_2]:
-            logger.info(f"Setting {pkmn.name} as fainted as it is not chosen")
-            pkmn.hp = 0
-            pkmn.name = "none"  # poke-engine uses none to identify pokemon that are not in the battle
-        elif pkmn.name in [switch_a, switch_b]:
+            continue
+        if pkmn.name in [switch_a, switch_b]:
             logger.info(f"Choosing {pkmn.name} (index={pkmn.index}) as lead")
             lead_indices.append(pkmn.index)
         else:

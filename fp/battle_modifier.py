@@ -3249,6 +3249,26 @@ def check_heavydutyboots(battle, msg_lines):
     #         side_to_check.active.impossible_items.add(constants.HEAVY_DUTY_BOOTS)
 
 
+def _confirm_reserves(battle: Battle):
+    # After the opening switches four preview Pokémon remain on the bench.
+    # Only the private request identifies the two actually brought.
+    roster = battle.request_json.get(constants.SIDE, {}).get(constants.POKEMON, [])
+    if len(roster) != 4 or len(battle.user.reserve) <= 2:
+        return
+
+    reserves = []
+    for entry in roster:
+        if entry[constants.ACTIVE]:
+            continue
+        name = Pokemon.from_switch_string(entry[constants.DETAILS]).name
+        pokemon = battle.user.find_pokemon_in_reserves(name)
+        if pokemon is None:
+            raise ValueError(f"Showdown reserve {name} is missing from our preview team")
+        reserves.append(pokemon)
+    if len(reserves) == 2:
+        battle.user.reserve = reserves
+
+
 def update_battle(battle: Battle, msg: str):
     msg_lines = msg.split("\n")
     for line in msg_lines:
@@ -3260,6 +3280,7 @@ def update_battle(battle: Battle, msg: str):
         if action == "request":
             request(battle, split_msg)
             process_battle_updates(battle)
+            _confirm_reserves(battle)
             return not battle.wait
         else:
             battle.msg_list.append(line)

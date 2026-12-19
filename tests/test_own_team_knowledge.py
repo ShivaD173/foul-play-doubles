@@ -221,6 +221,67 @@ def test_own_build_metadata_is_applied_before_team_preview(monkeypatch):
     preview.assert_awaited_once()
 
 
+@pytest.mark.parametrize("confirmed", ["3426", "5614"])
+def test_live_preview_uses_confirmed_four_and_switch_indices(monkeypatch, confirmed):
+    from fp import run_battle
+    from fp.battle_modifier import update_battle
+
+    preview = request()
+    b = Battle("battle-test")
+    b.generation = "gen9"
+    b.opponent.name = "p2"
+    b.rqid = preview["rqid"]
+    b.user.initialize_first_turn_user_from_json(preview)
+    b.user.apply_own_team_data(export_to_dict(EXPORT))
+    for slot in (b.user.slot_a, b.user.slot_b):
+        b.user.reserve.insert(0, slot.active)
+        slot.active = None
+
+    # The submitted lineup leaves slots 1 and 5 at home. In the reported
+    # game Showdown instead started slot 5 and kept slot 1 on the bench.
+    monkeypatch.setattr(FoulPlayConfig, "coach", False)
+    monkeypatch.setattr(
+        run_battle,
+        "find_best_move_teampreview",
+        lambda _: ("arcanine,raichu", "garchomp,dragonite"),
+    )
+    client = AsyncMock()
+    asyncio.run(run_battle.handle_team_preview(b, client))
+    client.send_message.assert_awaited_once_with("battle-test", ["/team 3426|1"])
+
+    team = [preview["side"]["pokemon"][int(i) - 1] for i in confirmed]
+    names = [NAMES[int(i) - 1] for i in confirmed]
+    for i, mon in enumerate(team):
+        mon["active"] = i < 2
+    for slot, mon in zip("ab", team):
+        update_battle(b, f"|switch|p1{slot}: Lead|{mon['details']}|{mon['condition']}")
+    update_battle(
+        b,
+        "|switch|p2a: Farigiraf|Farigiraf, L50|100/100\n"
+        "|switch|p2b: Arcanine|Arcanine-Hisui, L50|100/100\n|turn|1",
+    )
+    assert not update_battle(b, '|request|{"rqid":2,"wait":true}')
+    turn = dict(
+        rqid=3,
+        side={"id": "p1", "pokemon": team},
+        active=[{"moves": [{"id": m} for m in p["moves"]]} for p in team[:2]],
+    )
+    assert update_battle(b, "|request|" + json.dumps(turn))
+    assert [p.name for p in b.user.reserve] == names[2:]
+
+    def choose(search):
+        user = search.user
+        assert [user.slot_a.active.name, user.slot_b.active.name] == names[:2]
+        if confirmed == "5614":
+            assert user.slot_a.active.known_nature == "adamant"
+            assert user.reserve[0].evs == (0, 0, 0, 32, 0, 32)
+            assert user.reserve[0].get_move("zapcannon")
+        return f"switch {names[2]}", f"switch {names[3]}"
+
+    monkeypatch.setattr(run_battle, "find_best_move", choose)
+    assert asyncio.run(run_battle.async_pick_move(b)) == ("switch 3", "switch 4")
+
+
 @pytest.mark.skipif(
     not os.environ.get("SHOWDOWN_SIM"), reason="Optional own-team reference"
 )

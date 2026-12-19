@@ -4,7 +4,6 @@ import asyncio
 from copy import deepcopy
 
 from data import all_move_json, pokedex
-from fp.battle import Pokemon
 from fp.search import main
 from fp.search.helpers import format_decision, requested_choice
 
@@ -61,19 +60,6 @@ async def advise(battle):
         search = main.search_team_preview
         phase = "Team preview"
     else:
-        # Preview recommendations are hypothetical. After the opening switches,
-        # Showdown's private request identifies the two actual reserves.
-        if len(battle.user.reserve) > 2:
-            reserves = [
-                Pokemon.from_switch_string(p["details"]).name
-                for p in battle.request_json["side"]["pokemon"]
-                if not p["active"]
-            ]
-            battle.user.reserve = [
-                p
-                for p in battle.user.reserve
-                if p.name in reserves or p.base_name in reserves
-            ]
         battle = deepcopy(battle)
         battle.user.update_from_request_json(battle.request_json)
         search = main.search_turn
