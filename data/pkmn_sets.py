@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import itertools
-import ntpath
+from pathlib import Path
+from time import monotonic
 import random
 from dataclasses import dataclass
 
@@ -15,7 +16,7 @@ from typing import Optional
 
 
 import constants
-from data import all_move_json, pokedex
+from data import all_move_json, pokedex, pikalytics
 from fp.battle import Pokemon, Battler, Battle, StatRange
 from fp.helpers import calculate_stats, is_champions, natures
 from fp.helpers import normalize_name
@@ -111,7 +112,7 @@ def get_default_sets(*, champions=False):
 class PokemonSpread:
     nature: str
     evs: tuple[int, ...] | list[int]
-    count: int
+    count: float
 
     def spread_makes_sense(self, pkmn: Pokemon):
         if pkmn.known_nature and self.nature != pkmn.known_nature:
@@ -180,6 +181,7 @@ class _SmogonSets:
         self.pkmn_sets = {}
         self.pkmn_speed_ranges = {}
         self.pkmn_mode = "uninitialized"
+        self._missing_reports = {}
 
     @staticmethod
     def _lookup_names_for_pokemon(pkmn: Pokemon):
@@ -208,34 +210,49 @@ class _SmogonSets:
         return names
 
     def _get_smogon_stats_json(self, smogon_stats_url):
-        cache_file_name = ntpath.basename(smogon_stats_url)
-        cache_file = os.path.join(SMOGON_CACHE_DIR, cache_file_name)
-        if os.path.exists(cache_file):
-            with open(cache_file, "r") as f:
-                infos = json.load(f)
-        else:
-            r = requests.get(smogon_stats_url)
-            if r.status_code == 404:
-                r = requests.get(
-                    self._get_smogon_stats_file_name(
-                        ntpath.basename(smogon_stats_url.replace("-0.json", "")),
-                        month_delta=2,
-                    )
-                )
-            if r.status_code == 404 and "gen9championsvgc2026regmd" in cache_file_name:
-                # The new regulation can go live before its first monthly report.
-                logger.warning("M-D usage unavailable, using default Champions spreads")
+        mode = smogon_stats_url.split("/")[-1].removesuffix("-0.json")
+        md = self.pkmn_mode in pikalytics.MD_FORMATS
+        for url in (
+            smogon_stats_url,
+            self._get_smogon_stats_file_name(mode, month_delta=2),
+        ):
+            # Keep the report month and format separate, including fallback data.
+            _, month, _, filename = url.rsplit("/", 3)
+            cache = Path(SMOGON_CACHE_DIR) / f"{month}-{filename}"
+            try:
+                return json.loads(cache.read_text())
+            except (OSError, ValueError):
+                pass
+            if md and self._missing_reports.get(url, 0) > monotonic():
+                continue
+            try:
+                response = requests.get(url, timeout=3 if md else None)
+                if response.status_code == 404:
+                    if md:
+                        self._missing_reports[url] = monotonic() + 3600
+                        continue
+                    if url == smogon_stats_url:
+                        continue
+                response.raise_for_status()
+                infos = response.json()["data"]
+            except (requests.RequestException, KeyError, ValueError) as exc:
+                if not md:
+                    raise
+                logger.warning("Could not read %s: %s", url, exc)
                 return {}
-            r.raise_for_status()
-            infos = r.json()["data"]
-            with open(cache_file, "w") as f:
-                json.dump(infos, f)
+            try:
+                cache.write_text(json.dumps(infos))
+            except OSError as exc:
+                logger.debug("Could not cache Smogon data: %s", exc)
+            return infos
+        return {}
 
-        return infos
-
-    def _get_pokemon_information(self, smogon_stats_url, pkmn_names) -> dict:
+    def _get_pokemon_information(
+        self, smogon_stats_url, pkmn_names, *, fallback=False
+    ) -> dict:
         infos = self._get_smogon_stats_json(smogon_stats_url)
-        self.all_pkmn_counts.clear()
+        if not fallback:
+            self.all_pkmn_counts.clear()
 
         # Champions investments use a smaller scale than standard EVs.
         spread_threshold = 6 if "champions" in self.pkmn_mode else 48
@@ -243,6 +260,8 @@ class _SmogonSets:
         final_effectiveness = {}
         for pkmn_name, pkmn_information in infos.items():
             normalized_name = normalize_name(pkmn_name)
+            if fallback and normalized_name not in pkmn_names:
+                continue
             self.all_pkmn_counts[normalized_name] = {}
             self.all_pkmn_counts[normalized_name][RAW_COUNT] = pkmn_information[
                 "Raw count"
@@ -346,11 +365,42 @@ class _SmogonSets:
 
         return True
 
+    def _md_fallback(self, opponent):
+        missing = {
+            normalize_name(p.name): p
+            for p in opponent.reserve
+            if not self.raw_pkmn_sets.get(normalize_name(p.name), {}).get(
+                SPREADS_STRING
+            )
+        }
+        if not missing:
+            return self.raw_pkmn_sets
+
+        # Keep sheet-dependent weights local to this battle.
+        combined = self.raw_pkmn_sets.copy()
+        ranked = pikalytics.get_md_spreads(missing.values(), SMOGON_CACHE_DIR)
+        if ranked:
+            logger.info("Using Pikalytics M-D ranked spreads for %s", ", ".join(ranked))
+            for name, rows in ranked.items():
+                combined[name] = {SPREADS_STRING: rows}
+        remaining = missing.keys() - ranked.keys()
+        if remaining:
+            mode = self.pkmn_mode.replace("regmd", "regmc")
+            older = self._get_pokemon_information(
+                self._get_smogon_stats_file_name(mode), remaining, fallback=True
+            )
+            if older:
+                logger.info("Using Smogon M-C spreads for %s", ", ".join(older))
+                combined.update(older)
+        return combined
+
     def _initialize(self, raw_pkmn_sets: dict, opponent: Battler):
+        self.pkmn_sets.clear()
+        self.pkmn_speed_ranges.clear()
         for pkmn in opponent.reserve:
             pkmn_name = normalize_name(pkmn.name)
             if pkmn_name not in raw_pkmn_sets:
-                logger.warning("No sets found for {} in smogon stats".format(pkmn_name))
+                logger.warning("No usage spreads found for %s", pkmn_name)
                 continue
             sets = raw_pkmn_sets[pkmn_name]
             pkmn = find_pkmn(pkmn_name, opponent.reserve)
@@ -442,7 +492,10 @@ class _SmogonSets:
                 )
 
         self.lookup_names = pkmn_names
-        self._initialize(self.raw_pkmn_sets, opponent)
+        raw = self.raw_pkmn_sets
+        if pkmn_mode in pikalytics.MD_FORMATS:
+            raw = self._md_fallback(opponent)
+        self._initialize(raw, opponent)
 
     @staticmethod
     def _respect_known_nature(pkmn: Pokemon, spreads: list[PokemonSpread]):

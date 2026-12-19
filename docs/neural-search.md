@@ -7,7 +7,11 @@ This optional integration targets Gen 9 Champions VGC 2026 Reg M-D and M-C with 
 
 ## Regulation M-D
 
-Use `--pokemon-format gen9championsvgc2026regmdbo3` for live best-of-three games. The format parser also accepts `gen9championsvgc2026regmd`. The live room loop still expects a best-of-three room. When M-D usage reports for the previous two months are unavailable (HTTP 404), the sampler uses its default Champions spreads with the known team sheet natures.
+Use `--pokemon-format gen9championsvgc2026regmdbo3` for live best-of-three games. The format parser also accepts `gen9championsvgc2026regmd`. The live room loop still expects a best-of-three room.
+
+For each opposing Pokémon, the sampler first looks for Smogon's M-D spreads in the two previous monthly reports. If those reports are missing or lack the species, it checks [Pikalytics M-D](https://www.pikalytics.com/pokedex/gen9championsvgc2026regmd/Primarina), then Smogon M-C in the matching best-of-one or best-of-three format, then generic Champions spreads.
+
+Pikalytics publishes in-game ranked doubles data. Both M-D formats use that same source. The sampler weights the listed stat point spreads by their reported usage and keeps any nature revealed by the team sheet. When the nature is unknown, it treats nature and spread as independent because Pikalytics reports their frequencies separately. The bot fetches only missing opponents at preview or attachment and caches the data for 24 hours in `data/smogon_stats_cache/`. Turn search makes no usage requests.
 
 For an existing installation, fetch the engine revision and rebuild once from the Foul Play directory.
 
