@@ -12,6 +12,9 @@ to use its Mega Evolution build instead of the pinned PyPI package.
 See [search performance](docs/performance.md) for worker reuse, benchmarks,
 and the engine rebuild command for the MCTS optimizations.
 
+To compare neural and standard MCTS in full games, run the
+[local Showdown battle benchmark](docs/neural-search.md#head-to-head-battles).
+
 ## Coach mode
 
 ### Join a battle already in progress

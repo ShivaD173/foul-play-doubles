@@ -75,6 +75,64 @@ python -c "import poke_engine, fp_neural, vgc_engine"
 
 Download the [openVGCengine release models](https://github.com/HibikiDev/openVGCengine/releases) into the sibling checkout. Only `../openVGCengine/models/ckpt_75000.pt` is needed. The tested file has SHA-256 `e7bea4a0ab1affea2b4f6ea2fb1961fbfc1f9ec4a1a1981184e9f9b2538d8af1`. The model and weights stay external to this repository.
 
+## Head-to-head battles
+
+Run from the Foul Play directory after the [neural build](#build). The
+[benchmark](../scripts/benchmark_battles.py) uses local Pokémon Showdown
+to referee complete Regulation M-D games. It requires Node.js 22.18 or newer.
+It looks for a built simulator under `../openVGCengine/vendor/pokemon-showdown/dist/sim`
+or `../pokemon-showdown/dist/sim`. To use another build, pass
+`--showdown-sim /path/to/pokemon-showdown/dist/sim` or set `SHOWDOWN_SIM`.
+If neither is installed, build the M-D reference once in a new directory.
+
+```sh
+git clone https://github.com/smogon/pokemon-showdown.git ../pokemon-showdown
+git -C ../pokemon-showdown checkout 71f3f3178ae50583272f9686a29c6c3a877f3e6f
+(cd ../pokemon-showdown && npm ci --omit=dev && node build)
+```
+
+For a quick two-game check with the included rain and Tailwind teams, run
+
+```sh
+source .venv/bin/activate
+python scripts/benchmark_battles.py --verbose
+```
+
+For 20 games on Apple Silicon with your own Showdown text exports, run
+
+```sh
+python scripts/benchmark_battles.py team-a.txt team-b.txt \
+  --pairs 10 --search-time-ms 5000 --search-parallelism 4 \
+  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-device mps --neural-precision fp32 --neural-batch-size 256 \
+  --neural-threads 4 --neural-samples 4 \
+  --neural-our-widening 0.30 --neural-opp-widening 0.30 \
+  --neural-max-actions 16 --neural-virtual-loss 1 --neural-cache-size 16384 \
+  --output results.jsonl
+```
+
+- Supply one legal six-Pokémon team per file. With three or more files the
+  script cycles through all matchups. `--pairs` sets the total number of pairs.
+- Both bots use the current Foul Play client, simulator and final move selection.
+  Standard MCTS runs four independent samples in parallel. Neural MCTS uses
+  a shared tree. The two bots search sequentially to avoid competing for CPU.
+  An eight-turn game at five seconds per decision takes roughly 80 seconds
+  plus preview, replacements and startup.
+- The first game uses standard MCTS for both previews. The second swaps the
+  engines between teams and repeats the preview choices and Showdown RNG seed.
+  Each player sees its own private requests and the open sheets. Games are
+  independent doubles battles with no best-of-three carryover.
+  `--seed` sets the first pair's seed. Timed native searches can vary across runs.
+- The benchmark uses generic Champions spread templates offline. Add `--usage`
+  to enable normal Smogon and Pikalytics lookups. No Showdown login is needed.
+- Game win rate is neural wins divided by all games. A pair goes to the
+  engine with more wins across its two games. A split counts as a tied pair.
+  Use several matchups before drawing conclusions about strength.
+- `--output` appends one JSON record per completed game, including settings,
+  public battle log, choices and wall times in p1/p2 order. The first preview
+  includes worker startup. A rejected choice or search failure stops the run
+  without scoring the unfinished game.
+
 ## Run offline
 
 From this repository, activate the environment in each new shell. Setup already added the trainer to Python's search path.
