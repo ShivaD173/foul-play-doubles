@@ -2,6 +2,7 @@ import logging
 from inspect import signature
 
 import constants
+from config import TRACE
 from data import pokedex
 from fp.battle import Battle, Pokemon, Battler, Slot, LastUsedMove
 
@@ -397,8 +398,10 @@ def poke_engine_get_damage_rolls(
 
     state = battle_to_poke_engine_state(battle)
 
-    logger.debug(
-        "Calling calculate damage with state: {}, attacker_side: {}, attacker_slot: {}, target_side: {}, target_slot: {}, s1_move: {}, s2_move: {}".format(
+    if logger.isEnabledFor(TRACE):
+        logger.log(
+            TRACE,
+            "Damage state: %s, attacker=%s%s, target=%s%s, moves=%s/%s, critical=%s",
             state.to_string(),
             attacker_side_str,
             attacker_slot_str,
@@ -406,8 +409,8 @@ def poke_engine_get_damage_rolls(
             target_slot_str,
             side_one_move,
             side_two_move,
+            critical_hit,
         )
-    )
 
     rolls = calculate_damage(
         state,
@@ -420,5 +423,5 @@ def poke_engine_get_damage_rolls(
         critical_hit=critical_hit,
     )
 
-    logger.debug("Damage rolls: %s", rolls)
+    logger.log(TRACE, "Damage rolls: %s", rolls)
     return rolls

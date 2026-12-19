@@ -1,9 +1,11 @@
 import re
 import json
 from copy import deepcopy
+from functools import partial
 import logging
 
 import constants
+from config import TRACE, VERBOSE
 from data import all_move_json
 from data import pokedex
 from data.pkmn_sets import (
@@ -21,6 +23,7 @@ from fp.battle import boost_multiplier_lookup
 
 
 logger = logging.getLogger(__name__)
+verbose = partial(logger.log, VERBOSE)
 
 MOVE_END_STRINGS = {"move", "switch", "upkeep", ""}
 
@@ -148,7 +151,7 @@ def get_move_information(m):
 def request(battle, split_msg):
     if len(split_msg) >= 2:
         battle_json = json.loads(split_msg[2].strip("'"))
-        logger.debug("Received battle JSON from server: {}".format(battle_json))
+        logger.log(TRACE, "Received battle JSON from server: %s", battle_json)
         battle.rqid = battle_json[constants.RQID]
 
         if battle_json.get(constants.FORCE_SWITCH):
@@ -174,7 +177,7 @@ def inactive(battle, split_msg):
         try:
             time_left = int(capture.group(1))
             battle.time_remaining = time_left
-            logger.debug("Time left: {}".format(time_left))
+            verbose("Time left: %s", time_left)
         except ValueError:
             logger.warning("{} is not a valid int".format(capture.group(1)))
         except AttributeError:
@@ -199,7 +202,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
     if is_opponent(battle, split_msg):
         side_name = "opponent"
         side = battle.opponent
-        logger.info("Opponent has switched - clearing the last used move")
+        verbose("Opponent has switched - clearing the last used move")
     else:
         side_name = "user"
         side = battle.user
@@ -217,7 +220,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
         # if the pkmn is terastallized, this does not happen
         if constants.TYPECHANGE in slot.active.volatile_statuses:
             original_types = pokedex[slot.active.name][constants.TYPES]
-            logger.info(
+            verbose(
                 "{} had it's type changed - changing its types back to {}".format(
                     slot.active.name, original_types
                 )
@@ -226,7 +229,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
 
         # if the target was transformed, reset its transformed attributes
         if constants.TRANSFORM in slot.active.volatile_statuses:
-            logger.info(
+            verbose(
                 "{} was transformed. Resetting its transformed attributes".format(
                     slot.active.name
                 )
@@ -242,7 +245,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
             slot.active.original_ability is not None
             and slot.active.ability != slot.active.original_ability
         ):
-            logger.info(
+            verbose(
                 "{}'s ability was modified to {} - setting it back to {} on switch-out".format(
                     slot.active.name, slot.active.ability, slot.active.original_ability
                 )
@@ -252,35 +255,35 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
 
         if split_msg[-1] == "[from] Baton Pass":
             slot.baton_passing = False
-            logger.info(
+            verbose(
                 "Baton passing, preserving boosts: {}".format(dict(slot.active.boosts))
             )
             baton_passed_boosts = deepcopy(slot.active.boosts)
 
             if constants.SUBSTITUTE in slot.active.volatile_statuses:
-                logger.info("Baton passing, preserving substitute")
+                verbose("Baton passing, preserving substitute")
                 switch_keep_volatiles.append(constants.SUBSTITUTE)
             if constants.LEECH_SEED in slot.active.volatile_statuses:
-                logger.info("Baton passing, preserving leechseed")
+                verbose("Baton passing, preserving leechseed")
                 switch_keep_volatiles.append(constants.LEECH_SEED)
         elif split_msg[-1] == "[from] Shed Tail":
             slot.shed_tailing = False
 
             if constants.SUBSTITUTE in slot.active.volatile_statuses:
-                logger.info("Shed tailing, preserving substitute")
+                verbose("Shed tailing, preserving substitute")
                 switch_keep_volatiles.append(constants.SUBSTITUTE)
 
         # gen5 rest turns are reset upon switching
         if battle.generation == "gen5" and slot.active.status == constants.SLEEP:
             if slot.active.rest_turns != 0:
-                logger.info(
+                verbose(
                     "{} switched while asleep and with non-zero rest turns, resetting rest turns to 3".format(
                         slot.active.name
                     )
                 )
                 slot.active.rest_turns = 3
             else:
-                logger.info(
+                verbose(
                     "{} switched while asleep, resetting sleep turns to 0".format(
                         slot.active.name
                     )
@@ -291,7 +294,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
         if battle.generation == "gen3" and slot.active.status == constants.SLEEP:
             if slot.active.rest_turns != 0:
                 slot.active.rest_turns += slot.active.gen_3_consecutive_sleep_talks
-                logger.info(
+                verbose(
                     "gen3 {} switched with {} consecutive sleep talks. Incrementing rest turns by {}".format(
                         slot.active.name,
                         slot.active.gen_3_consecutive_sleep_talks,
@@ -299,7 +302,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
                     )
                 )
             elif slot.active.sleep_turns != 0:
-                logger.info(
+                verbose(
                     "gen3 {} switched with {} consecutive sleep talks. Decrementing sleep turns by {}".format(
                         slot.active.name,
                         slot.active.gen_3_consecutive_sleep_talks,
@@ -330,14 +333,14 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
         ):
             health_healed = int(slot.active.max_hp / 3)
             slot.active.hp = min(slot.active.hp + health_healed, slot.active.max_hp)
-            logger.info(
+            verbose(
                 "{} switched out with regenerator. Healing it to {}/{}".format(
                     slot.active.name, slot.active.hp, slot.active.max_hp
                 )
             )
 
         if slot.active.name in ["cramorantgulping", "cramorantgorging"]:
-            logger.info(
+            verbose(
                 "Resetting {} to 'cramorant' on switch out".format(slot.active.name)
             )
             slot.active.name = "cramorant"
@@ -381,7 +384,7 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
             ]
             and pkmn.ability is None
         ):
-            logger.info(
+            verbose(
                 "{} switched out with {}% HP but now has {}% HP, setting its ability to regenerator".format(
                     pkmn.name,
                     pkmn.hp / pkmn.max_hp * 100,
@@ -407,10 +410,10 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
     if side_name == "opponent":
         if len(battle.battle_data.opponent_leads) < 2:
             battle.battle_data.opponent_leads.add(pkmn.name)
-            logger.info(f"Added {pkmn.name} as opponent lead")
+            verbose(f"Added {pkmn.name} as opponent lead")
         elif pkmn.name not in battle.battle_data.opponent_leads:
             battle.battle_data.opponent_picks.add(pkmn.name)
-            logger.info(f"Added {pkmn.name} as opponent pick")
+            verbose(f"Added {pkmn.name} as opponent pick")
 
     # zacian-crowned is technically still zacian before switching in for the first time
     # this is handled by set-prediction for the opponent, but for the bot's pkmn we
@@ -420,14 +423,14 @@ def switch_or_drag(battle, split_msg, switch_or_drag="switch"):
         slot.re_initialize_active_pokemon_from_request_json(battle.request_json)
 
     if baton_passed_boosts is not None:
-        logger.info(
+        verbose(
             "Applying baton passed boosts to {}: {}".format(
                 slot.active.name, dict(baton_passed_boosts)
             )
         )
         slot.active.boosts = baton_passed_boosts
     for volatile in switch_keep_volatiles:
-        logger.info("Keeping volatile on switch: {}".format(volatile))
+        verbose("Keeping volatile on switch: {}".format(volatile))
         slot.active.volatile_statuses.append(volatile)
 
 
@@ -477,7 +480,7 @@ def heal_or_damage(battle, split_msg):
     # needs verification: does a split_msg length of 4 _only_ happen when taking damage from a move?
     if split_msg[1] == "-damage" and len(split_msg) == 4:
         pkmn.times_attacked += 1
-        logger.info(
+        verbose(
             "{} took direct damage, incremented times_attacked to {}".format(
                 pkmn.name, pkmn.times_attacked
             )
@@ -498,7 +501,7 @@ def heal_or_damage(battle, split_msg):
         and split_msg[-1].startswith("[from]")
         and split_msg[-1].endswith("Healing Wish")
     ):
-        logger.info(
+        verbose(
             "{} was healed from healing wish, setting side condition to 0".format(
                 pkmn.name
             )
@@ -534,7 +537,7 @@ def heal_or_damage(battle, split_msg):
     # give that pokemon an item if this string specifies one
     if len(split_msg) == 5 and constants.ITEM in split_msg[4] and pkmn.item is not None:
         item = normalize_name(split_msg[4].split(constants.ITEM)[-1].strip(": "))
-        logger.info("Setting {}'s item to: {}".format(pkmn.name, item))
+        verbose("Setting {}'s item to: {}".format(pkmn.name, item))
         pkmn.item = item
 
 
@@ -546,7 +549,7 @@ def faint(battle, split_msg):
             ally = side.slot_b.active
         else:
             ally = side.slot_a.active
-        logger.info(
+        verbose(
             "{} fainted while commanded, removing commanding from {}".format(
                 active.name,
                 ally.name,
@@ -697,7 +700,7 @@ def move(battle, split_msg):
         move_object = pkmn.get_move(move_name)
         if move_object is None:
             pkmn.add_move(move_name)
-            logger.info(
+            verbose(
                 "Added unrevealed {} to {}'s moves because it was called by sleeptalk".format(
                     move_name, pkmn.name
                 )
@@ -710,17 +713,17 @@ def move(battle, split_msg):
     ):
         if split_msg[-1].startswith("[from] ability:"):
             ability = normalize_name(split_msg[-1].split("ability: ")[-1])
-            logger.info("Setting {}'s ability to: {}".format(pkmn.name, ability))
+            verbose("Setting {}'s ability to: {}".format(pkmn.name, ability))
             pkmn.ability = ability
         return
 
     if "destinybond" in pkmn.volatile_statuses:
-        logger.info("Removing destinybond from {}".format(pkmn.name))
+        verbose("Removing destinybond from {}".format(pkmn.name))
         remove_volatile(pkmn, "destinybond")
 
     if "encore" in pkmn.volatile_statuses:
         pkmn.volatile_status_durations["encore"] += 1
-        logger.info(
+        verbose(
             "Incrementing encore duration for {} to {}".format(
                 pkmn.name, pkmn.volatile_status_durations["encore"]
             )
@@ -731,7 +734,7 @@ def move(battle, split_msg):
         and battle.generation not in constants.TAUNT_DURATION_INCREMENT_END_OF_TURN
     ):
         pkmn.volatile_status_durations[constants.TAUNT] += 1
-        logger.info(
+        verbose(
             "Incrementing taunt duration for {} to {}".format(
                 pkmn.name, pkmn.volatile_status_durations[constants.TAUNT]
             )
@@ -740,26 +743,22 @@ def move(battle, split_msg):
     # remove volatile status if they have it
     # this is for preparation moves like Phantom Force
     if move_name in pkmn.volatile_statuses:
-        logger.info("Removing volatile status {} from {}".format(move_name, pkmn.name))
+        verbose("Removing volatile status {} from {}".format(move_name, pkmn.name))
         remove_volatile(pkmn, move_name)
 
     if (
         move_name not in constants.PROTECT_VOLATILE_STATUSES
         and slot.active.volatile_status_durations[constants.PROTECT] > 0
     ):
-        logger.info(
-            "{} used non-protect move, removing protect volatile".format(pkmn.name)
-        )
+        verbose("{} used non-protect move, removing protect volatile".format(pkmn.name))
         slot.active.volatile_status_durations[constants.PROTECT] = 0
 
     if move_name == "struggle":
-        logger.info("Not adding struggle to {}'s moves".format(pkmn.name))
+        verbose("Not adding struggle to {}'s moves".format(pkmn.name))
         return
 
     if move_name == "healingwish":
-        logger.info(
-            "{} used healingwish, setting side_condition to 1".format(pkmn.name)
-        )
+        verbose("{} used healingwish, setting side_condition to 1".format(pkmn.name))
         side.side_conditions[constants.HEALING_WISH] = 1
 
     pkmn.moves_used_since_switch_in.add(move_name)
@@ -775,7 +774,7 @@ def move(battle, split_msg):
             new_move.current_pp -= 1
     else:
         move_object.current_pp -= 1
-        logger.info(
+        verbose(
             "{} already has the move {}. Decrementing the PP by {}".format(
                 pkmn.name, move_name, 1
             )
@@ -789,7 +788,7 @@ def move(battle, split_msg):
         and slot.last_used_move.pokemon_name == slot.active.name
         and slot.last_used_move.move != move_name
     ):
-        logger.info(
+        verbose(
             "{} used two different moves - it cannot have a choice item".format(
                 pkmn.name
             )
@@ -804,7 +803,7 @@ def move(battle, split_msg):
             pkmn.item = constants.UNKNOWN_ITEM
 
     if not pkmn.item_known and unlikely_to_have_choice_item(move_name):
-        logger.info(
+        verbose(
             "{} using {} makes it unlikely to have a choice item. Setting can_have_choice_item to False".format(
                 pkmn.name, move_name
             )
@@ -815,7 +814,7 @@ def move(battle, split_msg):
         mv = all_move_json[move_name]
         move_type = mv[constants.TYPE]
         if not pkmn.item_known and mv[constants.CATEGORY] != constants.STATUS:
-            logger.info(
+            verbose(
                 "{} used a {} move, removing {}gem from possible items".format(
                     pkmn.name, move_type, move_type
                 )
@@ -829,7 +828,7 @@ def move(battle, split_msg):
             all_move_json[move_name][constants.SELF][constants.VOLATILE_STATUS]
             == constants.LOCKED_MOVE
         ):
-            logger.info("Adding lockedmove to {}".format(pkmn.name))
+            verbose("Adding lockedmove to {}".format(pkmn.name))
             pkmn.volatile_statuses.append(constants.LOCKED_MOVE)
     except KeyError:
         pass
@@ -839,7 +838,7 @@ def move(battle, split_msg):
             not pkmn.item_known
             and all_move_json[move_name][constants.CATEGORY] == constants.STATUS
         ):
-            logger.info(
+            verbose(
                 "{} used a status-move. Adding `assaultvest` to impossible items".format(
                     pkmn.name
                 )
@@ -850,7 +849,7 @@ def move(battle, split_msg):
 
     try:
         category = all_move_json[move_name][constants.CATEGORY]
-        logger.info("Setting {}'s last used move: {}".format(pkmn.name, move_name))
+        verbose("Setting {}'s last used move: {}".format(pkmn.name, move_name))
         if not any(
             "[from]move: Sleep Talk" in msg or "[from]Sleep Talk" in msg
             for msg in split_msg
@@ -880,14 +879,14 @@ def move(battle, split_msg):
             ]
         )
     ):
-        logger.info(
+        verbose(
             "{} used a damaging move - not guessing lifeorb anymore".format(pkmn.name)
         )
         pkmn.impossible_items.add(constants.LIFE_ORB)
 
     # there is nothing special in the protocol for "wish" - it must be extracted here
     if move_name == constants.WISH and "still" not in split_msg[4]:
-        logger.info(
+        verbose(
             "{} used wish - expecting {} health of recovery next turn".format(
                 pkmn.name, pkmn.max_hp / 2
             )
@@ -900,7 +899,7 @@ def move(battle, split_msg):
     # |move|p1a: Slaking|Earthquake|p2a: Heatran
     if pkmn.ability == "truant" or pkmn.name == "slaking":
         if "truant" not in pkmn.volatile_statuses:
-            logger.info("Adding 'truant' to {}'s volatiles".format(pkmn.name))
+            verbose("Adding 'truant' to {}'s volatiles".format(pkmn.name))
             pkmn.volatile_statuses.append("truant")
 
 
@@ -913,7 +912,7 @@ def check_stellar_boost(slot: Slot, damage_dealt: DamageDealt):
         and slot.active.tera_type == "stellar"
         and slot.active.name != "terapagosstellar"
     ):
-        logger.info(
+        verbose(
             "{} did {} damage as stellar, adding {} to steellar_boosted_types".format(
                 slot.active.name, mv_dict[constants.TYPE], mv_dict[constants.TYPE]
             )
@@ -926,7 +925,7 @@ def setboost(battle, split_msg):
     stat = constants.STAT_ABBREVIATION_LOOKUPS[split_msg[3].strip()]
     amount = int(split_msg[4].strip())
     pkmn.boosts[stat] = amount
-    logger.info("Set {}'s {} boost to {}".format(pkmn.name, stat, amount))
+    verbose("Set {}'s {} boost to {}".format(pkmn.name, stat, amount))
 
 
 def copy_boost(battle, split_msg):
@@ -943,7 +942,7 @@ def boost(battle, split_msg):
     amount = int(split_msg[4].strip())
 
     pkmn.boosts[stat] = min(pkmn.boosts[stat] + amount, constants.MAX_BOOSTS)
-    logger.info(
+    verbose(
         "{}'s {} was boosted by {} to {}".format(
             pkmn.name, stat, amount, pkmn.boosts[stat]
         )
@@ -956,7 +955,7 @@ def unboost(battle, split_msg):
     stat = constants.STAT_ABBREVIATION_LOOKUPS[split_msg[3].strip()]
     amount = int(split_msg[4].strip())
     pkmn.boosts[stat] = max(pkmn.boosts[stat] - amount, -1 * constants.MAX_BOOSTS)
-    logger.info(
+    verbose(
         "{}'s {} was unboosted by {} to {}".format(
             pkmn.name, stat, amount, pkmn.boosts[stat]
         )
@@ -971,14 +970,14 @@ def status(battle, split_msg):
 
     if len(split_msg) == 5 and split_msg[3] == "slp":
         if split_msg[4] == "[from] move: Rest":
-            logger.info("Setting rest_turns to 3 for {}".format(pkmn.name))
+            verbose("Setting rest_turns to 3 for {}".format(pkmn.name))
             pkmn.rest_turns = 3
         else:
-            logger.info("Setting sleep_turns to 0 for {}".format(pkmn.name))
+            verbose("Setting sleep_turns to 0 for {}".format(pkmn.name))
             pkmn.sleep_turns = 0
 
     status_name = split_msg[3].strip()
-    logger.info("{} got status: {}".format(pkmn.name, status_name))
+    verbose("{} got status: {}".format(pkmn.name, status_name))
     pkmn.status = status_name
 
     # if status_name is not None:
@@ -1014,7 +1013,7 @@ def activate(battle, split_msg):
         normalize_name(split_msg[3]) == constants.SUBSTITUTE
         and split_msg[4] == "[damage]"
     ):
-        logger.info(
+        verbose(
             "{}'s substitute took damage, setting substitute_hit to True".format(
                 pkmn.name
             )
@@ -1026,7 +1025,7 @@ def activate(battle, split_msg):
             ally = side.slot_b.active
         else:
             ally = side.slot_a.active
-        logger.info("{}'s commander activated on {}".format(pkmn.name, ally.name))
+        verbose("{}'s commander activated on {}".format(pkmn.name, ally.name))
         pkmn.volatile_statuses.append("commanding")
         ally.volatile_statuses.append("commanded")
 
@@ -1037,7 +1036,7 @@ def activate(battle, split_msg):
 
     if split_msg[3].lower().startswith("ability: "):
         ability = normalize_name(split_msg[3].split(":")[-1].strip())
-        logger.info("Setting {}'s ability to {}".format(pkmn.name, ability))
+        verbose("Setting {}'s ability to {}".format(pkmn.name, ability))
         pkmn.ability = ability
 
         # if ability in ["mummy", "lingeringaroma"]:
@@ -1063,7 +1062,7 @@ def activate(battle, split_msg):
             move_name in all_move_json
             and all_move_json[move_name].get("volatileStatus") == "partiallytrapped"
         ):
-            logger.info("{} was partially trapped by {}".format(pkmn.name, move_name))
+            verbose("{} was partially trapped by {}".format(pkmn.name, move_name))
             pkmn.volatile_statuses.append("partiallytrapped")
 
 
@@ -1071,7 +1070,7 @@ def anim(battle, split_msg):
     _, _, _, pkmn = get_side_slot_active(battle, split_msg)
     anim_name = normalize_name(split_msg[3].strip())
     if anim_name in pkmn.volatile_statuses:
-        logger.info(
+        verbose(
             "Removing volatile status {} from {} because of -anim".format(
                 anim_name, pkmn.name
             )
@@ -1087,9 +1086,7 @@ def prepare(battle, split_msg):
             "{} already has the volatile status {}".format(pkmn.name, being_prepared)
         )
     else:
-        logger.info(
-            "Adding the volatile status {} to {}".format(being_prepared, pkmn.name)
-        )
+        verbose("Adding the volatile status {} to {}".format(being_prepared, pkmn.name))
         pkmn.volatile_statuses.append(being_prepared)
 
 
@@ -1098,7 +1095,7 @@ def terastallize(battle, split_msg):
 
     pkmn.terastallized = True
     pkmn.tera_type = normalize_name(split_msg[3])
-    logger.info(
+    verbose(
         "{} terastallized. Tera type: {}, Original types: {}".format(
             pkmn.name, pkmn.tera_type, pkmn.types
         )
@@ -1117,34 +1114,34 @@ def start_volatile_status(battle, split_msg):
         return
 
     if volatile_status.startswith("perish"):
-        logger.info(
+        verbose(
             "{} got {}. Removing other `perish` volatiles".format(
                 pkmn.name, volatile_status
             )
         )
-        logger.info("Starting volatiles: {}".format(pkmn.volatile_statuses))
+        verbose("Starting volatiles: {}".format(pkmn.volatile_statuses))
         pkmn.volatile_statuses = [
             vs for vs in pkmn.volatile_statuses if not vs.startswith("perish")
         ]
         pkmn.volatile_statuses.append(volatile_status)
-        logger.info("Ending volatiles: {}".format(pkmn.volatile_statuses))
+        verbose("Ending volatiles: {}".format(pkmn.volatile_statuses))
         return
 
     if volatile_status not in pkmn.volatile_statuses:
-        logger.info(
+        verbose(
             "Starting the volatile status {} on {}".format(volatile_status, pkmn.name)
         )
         pkmn.volatile_statuses.append(volatile_status)
 
     if volatile_status == constants.SUBSTITUTE:
         if len(split_msg) >= 5 and split_msg[4] == "[from] move: Shed Tail":
-            logger.info(
+            verbose(
                 "{} started a substitute from shed tail - setting shed_tailing to True".format(
                     pkmn.name
                 )
             )
             slot.shed_tailing = True
-        logger.info(
+        verbose(
             "{} started a substitute - setting substitute_hit to False".format(
                 pkmn.name
             )
@@ -1152,17 +1149,15 @@ def start_volatile_status(battle, split_msg):
         pkmn.substitute_hit = False
 
     if volatile_status == constants.SLOW_START:
-        logger.info("{} started slow start - setting slow_start to 6".format(pkmn.name))
+        verbose("{} started slow start - setting slow_start to 6".format(pkmn.name))
         pkmn.volatile_status_durations[constants.SLOW_START] = 6
 
     if volatile_status == constants.CONFUSION:
         if not pkmn.item_known:
-            logger.info(
-                "{} got confused, no longer guessing lumberry".format(pkmn.name)
-            )
+            verbose("{} got confused, no longer guessing lumberry".format(pkmn.name))
             pkmn.impossible_items.add("lumberry")
         if split_msg[-1] == "[fatigue]":
-            logger.info(
+            verbose(
                 "{} got confused from fatigue, removing lockedmove from volatile statuses".format(
                     pkmn.name
                 )
@@ -1173,7 +1168,7 @@ def start_volatile_status(battle, split_msg):
     if volatile_status == constants.DYNAMAX:
         pkmn.hp *= 2
         pkmn.max_hp *= 2
-        logger.info(
+        verbose(
             "{} started dynamax - doubling their HP to {}/{}".format(
                 pkmn.name, pkmn.hp, pkmn.max_hp
             )
@@ -1192,7 +1187,7 @@ def start_volatile_status(battle, split_msg):
         else:
             new_types = [normalize_name(t) for t in split_msg[4].split("/")]
 
-        logger.info("Setting {}'s types to {}".format(pkmn.name, new_types))
+        verbose("Setting {}'s types to {}".format(pkmn.name, new_types))
         pkmn.types = new_types
 
 
@@ -1201,13 +1196,13 @@ def end_volatile_status(battle, split_msg):
 
     volatile_status = normalize_name(split_msg[3].split(":")[-1])
     if volatile_status == constants.SUBSTITUTE:
-        logger.info("Substitute ended for {}".format(pkmn.name))
+        verbose("Substitute ended for {}".format(pkmn.name))
         pkmn.substitute_hit = False
 
     if volatile_status == "protosynthesis" or volatile_status == "quarkdrive":
         for vs in pkmn.volatile_statuses:
             if vs.startswith(volatile_status):
-                logger.info("Removing {} from {}".format(vs, pkmn.name))
+                verbose("Removing {} from {}".format(vs, pkmn.name))
                 pkmn.volatile_statuses.remove(vs)
     elif len(split_msg) >= 5 and "partiallytrapped" in split_msg[4]:
         remove_volatile(pkmn, "partiallytrapped")
@@ -1218,19 +1213,17 @@ def end_volatile_status(battle, split_msg):
             )
         )
     else:
-        logger.info(
+        verbose(
             "Removing the volatile status {} from {}".format(volatile_status, pkmn.name)
         )
         remove_volatile(pkmn, volatile_status)
         if volatile_status in pkmn.volatile_status_durations:
             pkmn.volatile_status_durations[volatile_status] = 0
-            logger.info(
-                "Setting {}'s {} duration to 0".format(pkmn.name, volatile_status)
-            )
+            verbose("Setting {}'s {} duration to 0".format(pkmn.name, volatile_status))
         if volatile_status == constants.DYNAMAX:
             pkmn.hp /= 2
             pkmn.max_hp /= 2
-            logger.info(
+            verbose(
                 "{} ended dynamax - halving their HP to {}/{}".format(
                     pkmn.name, pkmn.hp, pkmn.max_hp
                 )
@@ -1260,7 +1253,7 @@ def curestatus(battle, split_msg):
 
     # even if rest wasn't the cause of sleep, this should be set to 0
     if pkmn.status == constants.SLEEP:
-        logger.info(
+        verbose(
             "{} is being cured of sleep, setting rest_turns & sleep_turns to 0".format(
                 pkmn.name
             )
@@ -1316,11 +1309,11 @@ def weather(battle, split_msg):
                 slot = side.slot_b
 
     weather_name = normalize_name(split_msg[2].split(":")[-1].strip())
-    logger.info("Weather {} is active".format(weather_name))
+    verbose("Weather {} is active".format(weather_name))
     battle.weather = weather_name
 
     if weather_name == "none":
-        logger.info("Resetting weather source to None")
+        verbose("Resetting weather source to None")
         battle.weather_source = None
     # elif side is not None and side_name is not None:
     #     battle.weather_source = f"{side_name}:{side.active.name}"
@@ -1328,45 +1321,41 @@ def weather(battle, split_msg):
     if split_msg[-1] == "[upkeep]" and battle.weather_turns_remaining > 0:
         battle.weather_turns_remaining -= 1
     elif split_msg[-1] == "[upkeep]":
-        logger.debug("Weather {} permanently active".format(weather_name))
+        verbose("Weather %s permanently active", weather_name)
     elif (
         slot is not None
         and weather_name == constants.SUN
         and slot.active.item == "heatrock"
     ):
-        logger.info("{} has heatrock, assuming 8 turns of sun".format(slot.active.name))
+        verbose("{} has heatrock, assuming 8 turns of sun".format(slot.active.name))
         battle.weather_turns_remaining = 8
     elif (
         slot is not None
         and weather_name == constants.RAIN
         and slot.active.item == "damprock"
     ):
-        logger.info(
-            "{} has damprock, assuming 8 turns of rain".format(slot.active.name)
-        )
+        verbose("{} has damprock, assuming 8 turns of rain".format(slot.active.name))
         battle.weather_turns_remaining = 8
     elif (
         slot is not None
         and weather_name == constants.SAND
         and slot.active.item == "smoothrock"
     ):
-        logger.info(
-            "{} has smoothrock, assuming 8 turns of sand".format(slot.active.name)
-        )
+        verbose("{} has smoothrock, assuming 8 turns of sand".format(slot.active.name))
         battle.weather_turns_remaining = 8
     elif (
         side is not None
         and weather_name in constants.HAIL_OR_SNOW
         and slot.active.item == "icyrock"
     ):
-        logger.info("{} has icyrock, assuming 8 turns of hail".format(slot.active.name))
+        verbose("{} has icyrock, assuming 8 turns of hail".format(slot.active.name))
         battle.weather_turns_remaining = 8
     else:
         battle.weather_turns_remaining = 5
 
-    logger.info("Weather turns remaining: {}".format(battle.weather_turns_remaining))
+    verbose("Weather turns remaining: {}".format(battle.weather_turns_remaining))
     if battle.weather_turns_remaining == 0:
-        logger.info(
+        verbose(
             "Weather {} did not end when expected, giving 3 more turns".format(
                 weather_name
             )
@@ -1415,14 +1404,14 @@ def fieldstart(battle, split_msg):
 
     # some field effects show up as a `-fieldstart` item but are separate from the other fields
     if field_name == constants.TRICK_ROOM:
-        logger.info("Setting trickroom")
+        verbose("Setting trickroom")
         battle.trick_room = True
         battle.trick_room_turns_remaining = 5
     elif field_name == constants.GRAVITY:
-        logger.info("Setting gravity")
+        verbose("Setting gravity")
         battle.gravity = True
     else:
-        logger.info("Setting the field to {}".format(field_name))
+        verbose("Setting the field to {}".format(field_name))
         battle.field = field_name
         battle.field_turns_remaining = 5
 
@@ -1433,14 +1422,14 @@ def fieldend(battle, split_msg):
 
     # some field effects show up as a `-fieldend` item but are separate from the other fields
     if field_name == constants.TRICK_ROOM:
-        logger.info("Removing trick room")
+        verbose("Removing trick room")
         battle.trick_room = False
         battle.trick_room_turns_remaining = 0
     elif field_name == constants.GRAVITY:
-        logger.info("Removing gravity")
+        verbose("Removing gravity")
         battle.gravity = False
     else:
-        logger.info("Setting the field to None")
+        verbose("Setting the field to None")
         battle.field = None
         battle.field_turns_remaining = 0
 
@@ -1468,14 +1457,14 @@ def sidestart(battle, split_msg):
             increment_amount += 3
 
         side.side_conditions[condition] = increment_amount
-        logger.info(
+        verbose(
             "Setting side condition {} to {} for {}".format(
                 condition, SIDE_CONDITION_DEFAULT_DURATION[condition], side.name
             )
         )
     else:
         side.side_conditions[condition] += 1
-        logger.info(
+        verbose(
             "Incremented side condition {} to {} for {}".format(
                 condition, side.side_conditions[condition], side.name
             )
@@ -1488,10 +1477,10 @@ def sideend(battle, split_msg):
     condition = normalize_name(condition)
 
     if is_opponent(battle, split_msg):
-        logger.info("Side condition {} ending for opponent".format(condition))
+        verbose("Side condition {} ending for opponent".format(condition))
         battle.opponent.side_conditions[condition] = 0
     else:
-        logger.info("Side condition {} ending for user".format(condition))
+        verbose("Side condition {} ending for user".format(condition))
         battle.user.side_conditions[condition] = 0
 
 
@@ -1557,23 +1546,23 @@ def remove_item(battle, split_msg):
     _, _, slot, _ = get_side_slot_active(battle, split_msg)
 
     item = normalize_name(split_msg[3].strip())
-    logger.info("Removing {}'s item: {}".format(slot.active.name, item))
+    verbose("Removing {}'s item: {}".format(slot.active.name, item))
     slot.active.item = None
     slot.active.item_inferred = False
 
     if slot.active.removed_item is None:
-        logger.info("Setting {}'s removed item to {}".format(slot.active.name, item))
+        verbose("Setting {}'s removed item to {}".format(slot.active.name, item))
         slot.active.removed_item = item
 
     if "unburden" not in slot.active.volatile_statuses and "unburden" in [
         normalize_name(a)
         for a in pokedex[slot.active.name][constants.ABILITIES].values()
     ]:
-        logger.info("Adding unburden volatile to {}".format(slot.active.name))
+        verbose("Adding unburden volatile to {}".format(slot.active.name))
         slot.active.volatile_statuses.append("unburden")
 
     if len(split_msg) >= 5 and "knockoff" in normalize_name(split_msg[4]):
-        logger.info("Knockoff removed {}'s item".format(slot.active.name))
+        verbose("Knockoff removed {}'s item".format(slot.active.name))
         slot.active.knocked_off = True
 
 
@@ -1763,7 +1752,7 @@ def update_ability(battle, split_msg):
     ability = normalize_name(split_msg[3])
     if len(split_msg) >= 6 and "ability:" in split_msg[4]:
         original_ability = normalize_name(split_msg[4].split(":")[-1])
-        logger.info(
+        verbose(
             "Setting {}'s original ability to {}".format(pkmn.name, original_ability)
         )
         pkmn.original_ability = original_ability
@@ -1786,14 +1775,14 @@ def update_ability(battle, split_msg):
             )
             ability = "asoneglastrier"
     elif pkmn.ability in ["asoneglastrier", "asonespectrier"]:
-        logger.info(
+        verbose(
             "{} has the ability {}, will not change to {}".format(
                 pkmn.name, pkmn.ability, ability
             )
         )
         ability = pkmn.ability
 
-    logger.info("Setting {}'s ability to {}".format(pkmn.name, ability))
+    verbose("Setting {}'s ability to {}".format(pkmn.name, ability))
     pkmn.ability = ability
 
 
@@ -1805,7 +1794,7 @@ def illusion_end(battle, split_msg):
         and slot.active.name not in ["zoroark", "zoroarkhisui"]
         and slot.active.zoroark_disguised_as is None
     ):
-        logger.info("Illusion ending for opponent")
+        verbose("Illusion ending for opponent")
         hp_percent = float(slot.active.hp) / slot.active.max_hp
         previous_boosts = slot.active.boosts
         previous_status = slot.active.status
@@ -1839,7 +1828,7 @@ def illusion_end(battle, split_msg):
         # whatever the values were at switch-in as any changes that happened to zoroark
         # since switching in have not happened to the actual pokemon
         if pkmn_disguised_as.hp_at_switch_in != pkmn_disguised_as.hp:
-            logger.info(
+            verbose(
                 "Resetting {}'s HP {} to its value at switch-in: {}/{} ({}%)".format(
                     pkmn_disguised_as.name,
                     int(pkmn_disguised_as.hp),
@@ -1855,7 +1844,7 @@ def illusion_end(battle, split_msg):
             )
             pkmn_disguised_as.hp = pkmn_disguised_as.hp_at_switch_in
         if pkmn_disguised_as.status_at_switch_in != pkmn_disguised_as.status:
-            logger.info(
+            verbose(
                 "Resetting {}'s status {} to its value at switch-in: {}".format(
                     pkmn_disguised_as.name,
                     pkmn_disguised_as.status,
@@ -1879,11 +1868,11 @@ def form_change(battle, split_msg):
         is_user = True
 
     if split_msg[-1] == "[silent]":
-        logger.info("Silent form change, not updating the active pokemon")
+        verbose("Silent form change, not updating the active pokemon")
         return
 
     side, other_side, slot, pkmn = get_side_slot_active(battle, split_msg)
-    logger.info("Form Change: {} -> {}".format(slot.active.name, split_msg[3]))
+    verbose("Form Change: {} -> {}".format(slot.active.name, split_msg[3]))
     slot.active.forme_change(split_msg[3])
 
     # the protocol doesn't show terapagos' ability changing to terashell
@@ -1898,7 +1887,7 @@ def form_change(battle, split_msg):
 
 def zpower(battle, split_msg):
     _, _, slot, _ = get_side_slot_active(battle, split_msg)
-    logger.info("{} Used a Z-Move, setting item to None".format(slot.active.name))
+    verbose("{} Used a Z-Move, setting item to None".format(slot.active.name))
     slot.active.item = None
 
 
@@ -1907,14 +1896,14 @@ def clearnegativeboost(battle, split_msg):
 
     for stat, value in pkmn.boosts.items():
         if value < 0:
-            logger.info("Setting {}'s {} boost to 0".format(pkmn.name, stat))
+            verbose("Setting {}'s {} boost to 0".format(pkmn.name, stat))
             pkmn.boosts[stat] = 0
 
 
 def clearboost(battle, split_msg):
     _, _, _, pkmn = get_side_slot_active(battle, split_msg)
     for stat, value in pkmn.boosts.items():
-        logger.info("Setting {}'s {} boost to 0".format(pkmn.name, stat))
+        verbose("Setting {}'s {} boost to 0".format(pkmn.name, stat))
         pkmn.boosts[stat] = 0
 
 
@@ -1922,25 +1911,25 @@ def clearallboost(battle, _):
     pkmn = battle.user.slot_a.active
     for stat, value in pkmn.boosts.items():
         if value != 0:
-            logger.info("Setting {}'s {} boost to 0".format(pkmn.name, stat))
+            verbose("Setting {}'s {} boost to 0".format(pkmn.name, stat))
             pkmn.boosts[stat] = 0
 
     pkmn = battle.user.slot_b.active
     for stat, value in pkmn.boosts.items():
         if value != 0:
-            logger.info("Setting {}'s {} boost to 0".format(pkmn.name, stat))
+            verbose("Setting {}'s {} boost to 0".format(pkmn.name, stat))
             pkmn.boosts[stat] = 0
 
     pkmn = battle.opponent.slot_a.active
     for stat, value in pkmn.boosts.items():
         if value != 0:
-            logger.info("Setting {}'s {} boost to 0".format(pkmn.name, stat))
+            verbose("Setting {}'s {} boost to 0".format(pkmn.name, stat))
             pkmn.boosts[stat] = 0
 
     pkmn = battle.opponent.slot_b.active
     for stat, value in pkmn.boosts.items():
         if value != 0:
-            logger.info("Setting {}'s {} boost to 0".format(pkmn.name, stat))
+            verbose("Setting {}'s {} boost to 0".format(pkmn.name, stat))
             pkmn.boosts[stat] = 0
 
 
@@ -1951,7 +1940,7 @@ def singleturn(battle, split_msg):
         # increment by 2 because the `upkeep` function will decrement by 1 on every end-of-turn
         # increment by 2 and not set to 2 because a double protect could have happened
         slot.active.volatile_status_durations[constants.PROTECT] += 2
-        logger.info(
+        verbose(
             "{} used a protect move, set protect duration to {}".format(
                 pkmn.name, slot.active.volatile_status_durations[constants.PROTECT]
             )
@@ -1961,11 +1950,11 @@ def singleturn(battle, split_msg):
     elif move_name == constants.ROOST:
         # set to 2 because the `upkeep` function will decrement by 1 on every end-of-turn
         pkmn.volatile_statuses.append(constants.ROOST)
-        logger.info("{} has acquired the 'roost' volatilestatus".format(pkmn.name))
+        verbose("{} has acquired the 'roost' volatilestatus".format(pkmn.name))
 
     elif move_name == "helpinghand":
         pkmn.volatile_statuses.append("helpinghand")
-        logger.info("{} gets Helping Hand".format(pkmn.name))
+        verbose("{} gets Helping Hand".format(pkmn.name))
 
 
 def mustrecharge(battle, split_msg):
@@ -1973,12 +1962,12 @@ def mustrecharge(battle, split_msg):
     # will contain the only available `recharge` move
     _, _, _, pkmn = get_side_slot_active(battle, split_msg)
     if is_opponent(battle, split_msg):
-        logger.info("{} must recharge".format(pkmn.name))
+        verbose("{} must recharge".format(pkmn.name))
         pkmn.volatile_statuses.append("mustrecharge")
 
     # Truant and mustrecharge together means that you only recharge next turn
     if "truant" in pkmn.volatile_statuses:
-        logger.info("{} must recharge with truant, removing truant".format(pkmn.name))
+        verbose("{} must recharge with truant, removing truant".format(pkmn.name))
         remove_volatile(pkmn, "truant")
 
 
@@ -2007,7 +1996,7 @@ def cant(battle, split_msg):
 
     # |cant|p1a: Slaking|ability: Truant
     if len(split_msg) == 4 and split_msg[3] == "ability: Truant":
-        logger.info(
+        verbose(
             "{} got 'cant' from truant, removing truant volatile".format(
                 slot.active.name
             )
@@ -2016,7 +2005,7 @@ def cant(battle, split_msg):
 
     # |cant|p2a: Tauros|recharge
     if len(split_msg) == 4 and split_msg[3] == "recharge":
-        logger.info(
+        verbose(
             "{} got 'cant' from recharge, removing mustrecharge volatile".format(
                 slot.active.name
             )
@@ -2034,17 +2023,17 @@ def cant(battle, split_msg):
         move_object = slot.active.get_move(move_name)
         if move_object is None:
             slot.active.add_move(move_name)
-            logger.info(
+            verbose(
                 "Adding {} to {}'s moves from 'cant'".format(
                     move_name, slot.active.name
                 )
             )
 
     if len(split_msg) == 4 and split_msg[3] == constants.SLEEP:
-        logger.info("{} got 'cant' from sleep".format(slot.active.name))
+        verbose("{} got 'cant' from sleep".format(slot.active.name))
         if slot.active.rest_turns > 1:
             slot.active.rest_turns -= 1
-            logger.info(
+            verbose(
                 "Decrementing {}'s rest_turns to {}".format(
                     slot.active.name, slot.active.rest_turns
                 )
@@ -2058,7 +2047,7 @@ def cant(battle, split_msg):
             exit(1)
         else:
             slot.active.sleep_turns += 1
-            logger.info(
+            verbose(
                 "Incrementing {}'s sleep_turns to {}".format(
                     slot.active.name, slot.active.sleep_turns
                 )
@@ -2068,24 +2057,24 @@ def cant(battle, split_msg):
 def upkeep(battle, _):
     if battle.trick_room:
         battle.trick_room_turns_remaining -= 1
-        logger.info(
+        verbose(
             "Trick Room turns remaining: {}".format(battle.trick_room_turns_remaining)
         )
 
     if battle.field is not None and battle.field_turns_remaining > 0:
         battle.field_turns_remaining -= 1
-        logger.info(
+        verbose(
             "{} turns remaining: {}".format(battle.field, battle.field_turns_remaining)
         )
 
     if battle.field is not None and battle.field_turns_remaining == 0:
-        logger.info(
+        verbose(
             "{} did not end when expected, giving 3 more turns".format(battle.field)
         )
         battle.field_turns_remaining = 3
 
     if constants.ROOST in battle.user.slot_a.active.volatile_statuses:
-        logger.info(
+        verbose(
             "Removing 'roost' from {}'s volatiles".format(
                 battle.user.slot_a.active.name
             )
@@ -2096,7 +2085,7 @@ def upkeep(battle, _):
             if v != constants.ROOST
         ]
     if constants.ROOST in battle.user.slot_b.active.volatile_statuses:
-        logger.info(
+        verbose(
             "Removing 'roost' from {}'s volatiles".format(
                 battle.user.slot_b.active.name
             )
@@ -2108,7 +2097,7 @@ def upkeep(battle, _):
         ]
 
     if constants.ROOST in battle.opponent.slot_a.active.volatile_statuses:
-        logger.info(
+        verbose(
             "Removing 'roost' from {}'s volatiles".format(
                 battle.opponent.slot_a.active.name
             )
@@ -2120,7 +2109,7 @@ def upkeep(battle, _):
         ]
 
     if constants.ROOST in battle.opponent.slot_b.active.volatile_statuses:
-        logger.info(
+        verbose(
             "Removing 'roost' from {}'s volatiles".format(
                 battle.opponent.slot_b.active.name
             )
@@ -2141,7 +2130,7 @@ def upkeep(battle, _):
 
         if slot.active.volatile_status_durations[constants.PROTECT] > 0:
             slot.active.volatile_status_durations[constants.PROTECT] -= 1
-            logger.info(
+            verbose(
                 "Decrementing protect duration for {} to {}".format(
                     slot.active,
                     slot.active.volatile_status_durations[constants.PROTECT],
@@ -2150,7 +2139,7 @@ def upkeep(battle, _):
 
         if constants.LOCKED_MOVE in slot.active.volatile_statuses:
             slot.active.volatile_status_durations[constants.LOCKED_MOVE] += 1
-            logger.info(
+            verbose(
                 "Incremented lockedmove for {} to {}".format(
                     slot.active,
                     slot.active.volatile_status_durations[constants.LOCKED_MOVE],
@@ -2165,12 +2154,12 @@ def upkeep(battle, _):
             elif previous_duration == 1:
                 pkmn.volatile_status_durations[constants.YAWN] = 0
                 remove_volatile(pkmn, constants.YAWN)
-                logger.info("Removed yawn volatile from {}".format(pkmn.name))
+                verbose("Removed yawn volatile from {}".format(pkmn.name))
             else:
                 raise ValueError(
                     "Got yawn duration {} for {}".format(previous_duration, pkmn.name)
                 )
-            logger.info(
+            verbose(
                 "{} had yawn at the end of the turn, changed duration from {} to {}".format(
                     pkmn.name,
                     previous_duration,
@@ -2179,7 +2168,7 @@ def upkeep(battle, _):
             )
         if constants.SLOW_START in pkmn.volatile_statuses:
             pkmn.volatile_status_durations[constants.SLOW_START] -= 1
-            logger.info(
+            verbose(
                 "Decremented slow start duration for {} to {}".format(
                     pkmn.name, pkmn.volatile_status_durations[constants.SLOW_START]
                 )
@@ -2187,27 +2176,27 @@ def upkeep(battle, _):
 
         if slot.wish[0] > 0:
             slot.wish = (slot.wish[0] - 1, slot.wish[1])
-            logger.info("Decrementing wish to {}".format(slot.wish[0]))
+            verbose("Decrementing wish to {}".format(slot.wish[0]))
 
         if slot.future_sight[0] > 0:
             slot.future_sight = (
                 slot.future_sight[0] - 1,
                 slot.future_sight[1],
             )
-            logger.info("Decrementing future_sight to {}".format(slot.future_sight[0]))
+            verbose("Decrementing future_sight to {}".format(slot.future_sight[0]))
 
     for side in [battle.user, battle.opponent]:
         side_string = "opponent" if side == battle.opponent else "user"
 
         if side.side_conditions[constants.REFLECT] > 0:
             side.side_conditions[constants.REFLECT] -= 1
-            logger.info(
+            verbose(
                 "Decrementing reflect for {} to {}".format(
                     side_string, side.side_conditions[constants.REFLECT]
                 )
             )
             if side.side_conditions[constants.REFLECT] == 0:
-                logger.info(
+                verbose(
                     "reflect did not end for {} when expected, giving it 3 more turns".format(
                         side_string
                     )
@@ -2216,13 +2205,13 @@ def upkeep(battle, _):
 
         if side.side_conditions[constants.LIGHT_SCREEN] > 0:
             side.side_conditions[constants.LIGHT_SCREEN] -= 1
-            logger.info(
+            verbose(
                 "Decrementing lightscreen for {} to {}".format(
                     side_string, side.side_conditions[constants.LIGHT_SCREEN]
                 )
             )
             if side.side_conditions[constants.LIGHT_SCREEN] == 0:
-                logger.info(
+                verbose(
                     "lightscreen did not end for {} when expected, giving it 3 more turns".format(
                         side_string
                     )
@@ -2231,13 +2220,13 @@ def upkeep(battle, _):
 
         if side.side_conditions[constants.AURORA_VEIL] > 0:
             side.side_conditions[constants.AURORA_VEIL] -= 1
-            logger.info(
+            verbose(
                 "Decrementing auroraveil for {} to {}".format(
                     side_string, side.side_conditions[constants.AURORA_VEIL]
                 )
             )
             if side.side_conditions[constants.AURORA_VEIL] == 0:
-                logger.info(
+                verbose(
                     "auroraveil did not end for {} when expected, giving it 3 more turns".format(
                         side_string
                     )
@@ -2246,7 +2235,7 @@ def upkeep(battle, _):
 
         if side.side_conditions[constants.TAILWIND] > 0:
             side.side_conditions[constants.TAILWIND] -= 1
-            logger.info(
+            verbose(
                 "Decrementing tailwind for {} to {}".format(
                     side_string, side.side_conditions[constants.TAILWIND]
                 )
@@ -2254,7 +2243,7 @@ def upkeep(battle, _):
 
         if side.side_conditions[constants.MIST] > 0:
             side.side_conditions[constants.MIST] -= 1
-            logger.info(
+            verbose(
                 "Decrementing mist for {} to {}".format(
                     side_string, side.side_conditions[constants.MIST]
                 )
@@ -2262,7 +2251,7 @@ def upkeep(battle, _):
 
         if side.side_conditions[constants.SAFEGUARD] > 0:
             side.side_conditions[constants.SAFEGUARD] -= 1
-            logger.info(
+            verbose(
                 "Decrementing safeguard for {} to {}".format(
                     side_string, side.side_conditions[constants.SAFEGUARD]
                 )
@@ -2290,7 +2279,7 @@ def mega(battle, split_msg):
     _, _, slot, _ = get_side_slot_active(battle, split_msg)
 
     slot.active.is_mega = True
-    logger.info("Mega-Pokemon: {}".format(slot.active.name))
+    verbose("Mega-Pokemon: {}".format(slot.active.name))
 
 
 def transform(battle, split_msg):
@@ -2342,7 +2331,7 @@ def turn(battle, split_msg):
 def noinit(battle, split_msg):
     if split_msg[2] == "rename":
         battle.battle_tag = split_msg[3]
-        logger.info("Renamed battle to {}".format(battle.battle_tag))
+        verbose("Renamed battle to {}".format(battle.battle_tag))
 
 
 def update_speed_range(
@@ -2427,7 +2416,7 @@ def update_speed_range(
             opponent_pkmn.speed_range = StatRange(
                 min=opponent_pkmn.speed_range.min, max=opponent_max_speed
             )
-            logger.info(
+            verbose(
                 "Updated {}'s max speed to {}".format(
                     opponent_pkmn.name, opponent_pkmn.speed_range.max
                 )
@@ -2439,7 +2428,7 @@ def update_speed_range(
             opponent_pkmn.speed_range = StatRange(
                 min=opponent_min_speed, max=opponent_pkmn.speed_range.max
             )
-            logger.info(
+            verbose(
                 "Updated {}'s min speed to {}".format(
                     opponent_pkmn.name, opponent_pkmn.speed_range.min
                 )
@@ -2505,7 +2494,7 @@ def check_speed_ranges(battle, msg_lines):
                 actionable[i] = (
                     f"|move|{battle.user.name}a: {battle.user.slot_a.active.name}|{battle.user.slot_a.last_selected_move.move}"
                 )
-                logger.info(
+                verbose(
                     f"Replaced cant for {battle.user.slot_a.active.name} with last selected move: {actionable[i]}"
                 )
         elif m.startswith(f"|cant|{battle.user.name}b"):
@@ -2513,7 +2502,7 @@ def check_speed_ranges(battle, msg_lines):
                 actionable[i] = (
                     f"|move|{battle.user.name}b: {battle.user.slot_b.active.name}|{battle.user.slot_b.last_selected_move.move}"
                 )
-                logger.info(
+                verbose(
                     f"Replaced cant for {battle.user.slot_b.active.name} with last selected move: {actionable[i]}"
                 )
 
@@ -2649,7 +2638,7 @@ def check_speed_ranges(battle, msg_lines):
                     _, _, _, opp_pkmn = get_side_slot_active(
                         battle, [None, None, opp_pkmn]
                     )
-                    logger.info(
+                    verbose(
                         f"Bot's {pkmn.name} fainted before it could use {last_move.move}, "
                         + f"{opp_pkmn.name} using {opp_pkmn_used_move[constants.NAME]} must be at least as fast"
                     )
@@ -2827,7 +2816,7 @@ def get_single_damage_dealt(
             damage_dealt = (target.hp / target.max_hp) * maxhp - final_health
             damage_percentage = round(damage_dealt / maxhp, 4)
 
-            logger.info(
+            verbose(
                 "{} did {}% damage to {} with {}".format(
                     potential_damage_dealt.attacker_slot.active.name,
                     damage_percentage * 100,
@@ -2965,7 +2954,8 @@ def _do_check(
         if compatible:
             remaining.append(spread)
         else:
-            logger.debug(
+            logger.log(
+                TRACE,
                 "Rejected %s for %s: observed %s-%s HP, rolls %s",
                 spread,
                 damage_dealt.move,
@@ -3073,12 +3063,16 @@ def update_dataset_possibilities(
     else:
         raise ValueError("Invalid check_type: {}".format(check_type))
 
-    logger.debug(f"{check_type=}")
-    logger.debug(f"{check_lower_bound=}")
-    logger.debug(f"{bot_went_first=}")
+    logger.log(
+        TRACE,
+        "Damage check %s, lower_bound=%s, bot_went_first=%s",
+        check_type,
+        check_lower_bound,
+        bot_went_first,
+    )
 
     if smogon_possibilities is None:
-        logger.info("Skipping dataset check because no SmogonSets found")
+        verbose("Skipping dataset check because no SmogonSets found")
         return
 
     _do_check(
@@ -3263,7 +3257,9 @@ def _confirm_reserves(battle: Battle):
         name = Pokemon.from_switch_string(entry[constants.DETAILS]).name
         pokemon = battle.user.find_pokemon_in_reserves(name)
         if pokemon is None:
-            raise ValueError(f"Showdown reserve {name} is missing from our preview team")
+            raise ValueError(
+                f"Showdown reserve {name} is missing from our preview team"
+            )
         reserves.append(pokemon)
     if len(reserves) == 2:
         battle.user.reserve = reserves

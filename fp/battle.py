@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import constants
 import logging
-from config import FoulPlayConfig
+from config import FoulPlayConfig, VERBOSE
 
 from data import all_move_json
 from data import pokedex
@@ -402,7 +402,8 @@ class Battler:
                     int(entry["evs"].get(stat) or 0)
                     for stat in ("hp", "atk", "def", "spa", "spd", "spe")
                 )
-            logger.info(
+            logger.log(
+                VERBOSE,
                 "Own team metadata for %s: nature=%s, spread=%s, current item=%s",
                 p.name,
                 p.nature,
@@ -627,8 +628,9 @@ class Battler:
                     and pkmn_item == "rustedsword"
                     and move_name == "ironhead"
                 ):
-                    logger.info(
-                        "Zacian with rusted sword: changing ironhead to behemothblade"
+                    logger.log(
+                        VERBOSE,
+                        "Zacian with rusted sword: changing ironhead to behemothblade",
                     )
                     move_name = "behemothblade"
                 elif (
@@ -636,8 +638,9 @@ class Battler:
                     and pkmn_item == "rustedshield"
                     and move_name == "ironhead"
                 ):
-                    logger.info(
-                        "Zamazenta with rusted shield: changing ironhead to behemothbash"
+                    logger.log(
+                        VERBOSE,
+                        "Zamazenta with rusted shield: changing ironhead to behemothbash",
                     )
                     move_name = "behemothbash"
                 pkmn.add_move(move_name)
@@ -670,9 +673,9 @@ class Pokemon:
         try:
             self.base_stats = pokedex[self.name][constants.BASESTATS]
         except KeyError:
-            logger.info("Could not pokedex entry for {}".format(self.name))
+            logger.log(VERBOSE, "Could not pokedex entry for {}".format(self.name))
             self.name = [k for k in pokedex if self.name.startswith(k)][0]
-            logger.info("Using {} instead".format(self.name))
+            logger.log(VERBOSE, "Using {} instead".format(self.name))
             self.base_stats = pokedex[self.name][constants.BASESTATS]
 
         self.stats = calculate_stats(

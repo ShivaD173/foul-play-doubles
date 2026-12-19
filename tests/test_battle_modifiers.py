@@ -1500,7 +1500,7 @@ class TestMove(unittest.TestCase):
                 pkmn.add_move("tackle")
                 pkmn.add_move("dragondance")
                 tackle_pp = pkmn.get_move("tackle").current_pp
-                with patch("fp.battle_modifier.logger.info") as logs:
+                with patch("fp.battle_modifier.verbose") as logs:
                     move(self.battle, ["", "move", "p2a: Caterpie", "Tackle"])
                     move(self.battle, ["", "move", "p2a: Caterpie", "Dragon Dance"])
                     start_volatile_status(

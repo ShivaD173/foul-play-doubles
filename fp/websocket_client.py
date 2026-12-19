@@ -5,6 +5,7 @@ import json
 import time
 
 import logging
+from config import TRACE
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +44,15 @@ class PSWebsocketClient:
 
     async def receive_message(self):
         message = await self.websocket.recv()
-        logger.debug("Received message from websocket: {}".format(message))
+        logger.log(TRACE, "Received message from websocket: %s", message)
         return message
 
     async def send_message(self, room, message_list):
         message = room + "|" + "|".join(message_list)
-        logger.debug("Sending message to websocket: {}".format(message))
+        if logger.isEnabledFor(TRACE):
+            # Showdown's /trn command includes a signed login assertion.
+            safe = "[login redacted]" if "|/trn " in message else message
+            logger.log(TRACE, "Sending message to websocket: %s", safe)
         await self.websocket.send(message)
         self.last_message = message
 

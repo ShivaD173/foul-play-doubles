@@ -16,7 +16,7 @@ from typing import Optional
 
 
 import constants
-from config import FoulPlayConfig
+from config import FoulPlayConfig, VERBOSE
 from data import all_move_json, pokedex, pikalytics
 from data.usage import fetch_usage
 from fp.battle import Pokemon, Battler, Battle, StatRange
@@ -390,7 +390,9 @@ class _SmogonSets:
             missing.values(), SMOGON_CACHE_DIR, deadline=self._usage_deadline
         )
         if ranked:
-            logger.info("Using Pikalytics M-D ranked spreads for %s", ", ".join(ranked))
+            logger.log(
+                VERBOSE, "Using Pikalytics M-D ranked spreads for %s", ", ".join(ranked)
+            )
             for name, rows in ranked.items():
                 combined[name] = {SPREADS_STRING: rows}
         remaining = missing.keys() - ranked.keys()
@@ -400,7 +402,7 @@ class _SmogonSets:
                 self._get_smogon_stats_file_name(mode), remaining, fallback=True
             )
             if older:
-                logger.info("Using Smogon M-C spreads for %s", ", ".join(older))
+                logger.log(VERBOSE, "Using Smogon M-C spreads for %s", ", ".join(older))
                 combined.update(older)
         return combined
 
@@ -441,17 +443,19 @@ class _SmogonSets:
                 continue
             speed_range = self.pkmn_speed_ranges[pkmn_name]
             if pkmn.speed_range.min > speed_range.min:
-                logger.info(
+                logger.log(
+                    VERBOSE,
                     "Remembering min speed for {}: {}".format(
                         pkmn_name, pkmn.speed_range.min
-                    )
+                    ),
                 )
                 speed_range.min = pkmn.speed_range.min
             if pkmn.speed_range.max < speed_range.max:
-                logger.info(
+                logger.log(
+                    VERBOSE,
                     "Remembering max speed for {}: {}".format(
                         pkmn_name, pkmn.speed_range.max
-                    )
+                    ),
                 )
                 speed_range.max = pkmn.speed_range.max
 
@@ -468,10 +472,11 @@ class _SmogonSets:
             speed_range = self.pkmn_speed_ranges[pkmn_name]
             pkmn.speed_range.min = speed_range.min
             pkmn.speed_range.max = speed_range.max
-            logger.info(
+            logger.log(
+                VERBOSE,
                 "Remembered speed range for {}: {}-{}".format(
                     pkmn_name, pkmn.speed_range.min, pkmn.speed_range.max
-                )
+                ),
             )
 
     def initialize(self, pkmn_mode: str, battle: Battle):

@@ -133,14 +133,14 @@ def format_decision(battle, slot, decision):
                 all_move_json[decision].get("flags", {}).get("charge")
                 and decision in slot.active.volatile_statuses
             ):
-                logger.info("Skipping target because {} was charging".format(decision))
+                logger.debug("Skipping target because {} was charging".format(decision))
                 decision = "1"
             elif decision == "terastarstorm" and slot.active.terastallized:
-                logger.info(
+                logger.debug(
                     "Skipping target because terastarstorm is being used while terastallized".format()
                 )
             elif decision == "outrage" and len(slot.active.moves) != 1:
-                logger.info(
+                logger.debug(
                     "Skipping target because outrage is a random target".format()
                 )
             else:

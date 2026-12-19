@@ -7,6 +7,12 @@ from enum import Enum, auto
 from logging.handlers import RotatingFileHandler
 from typing import Optional
 
+TRACE = 5
+VERBOSE = 15
+logging.addLevelName(TRACE, "TRACE")
+logging.addLevelName(VERBOSE, "VERBOSE")
+LOG_LEVELS = ("TRACE", "DEBUG", "VERBOSE", "INFO", "WARNING", "ERROR", "CRITICAL")
+
 
 class CustomFormatter(logging.Formatter):
     def format(self, record):
@@ -28,7 +34,7 @@ class CustomRotatingFileHandler(RotatingFileHandler):
         self.doRollover()
 
 
-def init_logging(level, log_to_file):
+def init_logging(level, log_to_file, file_level="DEBUG"):
     websockets_logger = logging.getLogger("websockets")
     websockets_logger.setLevel(logging.INFO)
     requests_logger = logging.getLogger("urllib3")
@@ -36,7 +42,6 @@ def init_logging(level, log_to_file):
 
     # Gets the root logger to set handlers/formatters
     logger = logging.getLogger()
-    logger.setLevel(logging.DEBUG)
     stdout_handler = logging.StreamHandler(sys.stdout)
     stdout_handler.setLevel(level)
     stdout_handler.setFormatter(CustomFormatter())
@@ -45,10 +50,17 @@ def init_logging(level, log_to_file):
 
     if log_to_file:
         file_handler = CustomRotatingFileHandler("init.log")
-        file_handler.setLevel(logging.DEBUG)  # file logs are always debug
+        file_handler.setLevel(file_level)
         file_handler.setFormatter(CustomFormatter())
         logger.addHandler(file_handler)
         FoulPlayConfig.file_log_handler = file_handler
+
+    # Skip building expensive search diagnostics unless a destination needs them.
+    logger.setLevel(
+        min(stdout_handler.level, file_handler.level)
+        if log_to_file
+        else stdout_handler.level
+    )
 
 
 class BotModes(Enum):
@@ -197,6 +209,7 @@ class _FoulPlayConfig:
     damage_calc_type: str
     log_level: str
     log_to_file: bool
+    file_log_level: str = "DEBUG"
     stdout_log_handler: logging.StreamHandler
     file_log_handler: Optional[CustomRotatingFileHandler]
 
@@ -284,12 +297,21 @@ class _FoulPlayConfig:
         )
         parser.add_argument(
             "--log-level",
-            help="Python logging level (default DEBUG, WARNING in coach mode)",
+            type=str.upper,
+            choices=LOG_LEVELS,
+            help="Console level (default DEBUG, WARNING in coach mode)",
         )
         parser.add_argument(
             "--log-to-file",
             action="store_true",
-            help="When enabled, DEBUG logs will be written to a file in the logs/ directory",
+            help="Write logs to the logs/ directory",
+        )
+        parser.add_argument(
+            "--file-log-level",
+            type=str.upper,
+            choices=LOG_LEVELS,
+            default="DEBUG",
+            help="File level when --log-to-file is enabled (default DEBUG)",
         )
 
         add_neural_options(parser, live=True)
@@ -344,6 +366,7 @@ class _FoulPlayConfig:
         self.room_name = args.room_name
         self.log_level = args.log_level or ("WARNING" if self.coach else "DEBUG")
         self.log_to_file = args.log_to_file
+        self.file_log_level = args.file_log_level
 
     def validate_config(self):
         if self.bot_mode == BotModes.challenge_user:

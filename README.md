@@ -69,7 +69,38 @@ Percentages describe how often the bot would select each pair after its
 85% visit cutoff and softmax.
 These percentages do not estimate your chance of winning. The coach uses the
 four Pokémon you actually bring. It works with standard and neural search.
-Use `--log-level INFO` to include search diagnostics and raw visit shares.
+
+## Battle logging
+
+Use `--log-level` for the console. To keep the console concise and save a
+detailed log for reviewing decisions later, append these flags to `run.py`.
+
+```sh
+--log-level INFO --log-to-file --file-log-level TRACE
+```
+
+Each level also includes the levels below it in this table.
+
+| Level | What you see |
+| --- | --- |
+| `TRACE` | Showdown messages, serialized simulator states, neural search seed and sample schedule, and damage rolls |
+| `DEBUG` | Our neural move rankings, visits and average scores for each root action, opponent visit shares, cache and batching statistics |
+| `VERBOSE` | Opponent spread predictions, sample details, moves, weather, stat changes and other battle events |
+| `INFO` | Turns, search summaries, top five visit shares, final selection probabilities and the bot's choice |
+| `WARNING` | Missing data and other warnings |
+| `ERROR` | Failed requests and other errors |
+| `CRITICAL` | Critical failures |
+
+The console defaults to `DEBUG` for the bot and `WARNING` for coach mode.
+Coach recommendations always print. File logging is off by default.
+`--log-to-file` saves logs under `logs/` at `DEBUG` unless you set
+`--file-log-level`. Review trace logs before sharing them. They can include
+private team data and battle room links.
+
+In neural searches, `neural_rank=1` is the model's first choice for widening.
+An unvisited action has `avg_score=n/a`. The opponent rows combine visits
+across sampled teams and are sorted by visits. Their scores are from the
+opponent's perspective.
 
 ## Neural move ranking and leaf values
 

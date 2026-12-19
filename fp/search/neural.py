@@ -14,7 +14,7 @@ from time import perf_counter
 
 from poke_engine import MctsResult, MctsSideResult
 
-from config import FoulPlayConfig, NeuralSearchOptions, add_neural_options
+from config import FoulPlayConfig, NeuralSearchOptions, TRACE, add_neural_options
 from fp.search.executor import get_neural_executor
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 
@@ -227,6 +227,8 @@ def sample_pool(battle, samples_per_bring=None, *, samples=4):
 
 
 def search_samples(battle):
+    from fp.search.main import log_root_actions
+
     deadline = perf_counter() + FoulPlayConfig.search_time_ms / 1000
     states, masks, schedule = sample_pool(
         battle,
@@ -247,15 +249,18 @@ def search_samples(battle):
             get_neural_executor().submit(_live_search, *args, **budget).result()
         )
     logger.info(
-        "Neural MCTS: %s teams (%s draws), %s iterations, depth counts %s, %.1f ms, "
-        "%s shared decisions reused, %s/%s transition hits, %s coalesced rankings, "
-        "%s/%s inference hits (%s evictions), "
-        "%s encoder batches on %s (mean %.1f states, max %s)",
+        "Neural MCTS: %s teams (%s draws), %s iterations, depth counts %s, %.1f ms on %s",
         len(states),
         len(schedule),
         result["simulations"],
         result["depth_counts"],
         result["elapsed_ms"],
+        device,
+    )
+    logger.debug(
+        "Neural MCTS: %s shared decisions reused, %s/%s transition hits, %s coalesced rankings, "
+        "%s/%s inference hits (%s evictions), "
+        "%s encoder batches on %s (mean %.1f states, max %s)",
         result["shared_decision_reuses"],
         result["transition_hits"],
         result["transition_hits"] + result["transition_misses"],
@@ -269,6 +274,17 @@ def search_samples(battle):
         result["max_encoder_batch"],
     )
     (root,) = result["worlds"]
+    log_root_actions(root, 0, neural=True)
+    if logger.isEnabledFor(TRACE):
+        logger.log(
+            TRACE,
+            "Search seed=%s turn=%s schedule=%s",
+            budget["seed"],
+            budget["turn"],
+            schedule,
+        )
+        for index, (state, seen) in enumerate(zip(states, masks)):
+            logger.log(TRACE, "Neural MCTS state %s seen=%s: %s", index, seen, state)
     return [(root, 1.0, 0)]
 
 

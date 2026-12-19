@@ -45,7 +45,11 @@ def check_dictionaries_are_unmodified(original_pokedex, original_move_json):
 
 async def run_foul_play():
     FoulPlayConfig.configure()
-    init_logging(FoulPlayConfig.log_level, FoulPlayConfig.log_to_file)
+    init_logging(
+        FoulPlayConfig.log_level,
+        FoulPlayConfig.log_to_file,
+        FoulPlayConfig.file_log_level,
+    )
     if FoulPlayConfig.coach:
         print(
             "Coach mode on. Submit your team, moves, switches and ready checks "

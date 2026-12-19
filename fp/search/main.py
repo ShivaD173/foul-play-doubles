@@ -15,7 +15,7 @@ from fp.search.helpers import only_turn_action
 import constants
 from data.pkmn_sets import SmogonSets
 from fp.battle import Battle, Pokemon, BattleData
-from config import FoulPlayConfig
+from config import FoulPlayConfig, TRACE, VERBOSE
 
 from poke_engine import (
     State as PokeEngineState,
@@ -86,7 +86,7 @@ def get_battles_for_team_preview(battle: Battle, num_battles: int) -> list[Battl
 
 
 def populate_spreads(battle: Battle, index: int):
-    logger.info("Battle {}".format(index))
+    logger.log(VERBOSE, "Opponent sample %s", index)
     for pkmn in [
         battle.opponent.slot_a.active,
         battle.opponent.slot_b.active,
@@ -99,11 +99,38 @@ def populate_spreads(battle: Battle, index: int):
             logger.warning("\tNo spread found for {}".format(pkmn.name))
         else:
             pkmn.set_spread(pkmn_spread.nature, pkmn_spread.evs)
-            logger.info(
-                "\tPredicted Set: {} {} for {}".format(
-                    pkmn_spread.nature.ljust(7), str(pkmn.evs).ljust(25), pkmn.name
-                )
+            logger.log(
+                VERBOSE,
+                "\tPredicted Set: %-7s %-25s for %s",
+                pkmn_spread.nature,
+                pkmn.evs,
+                pkmn.name,
             )
+
+
+def log_root_actions(result, index, *, neural=False):
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+    # The shared root preserves our neural order. Opponent actions are
+    # aggregated by command across teams, so they have no single neural rank.
+    for side, actions in (("Ours", result.side_one), ("Opponent", result.side_two)):
+        ranked = neural and side == "Ours"
+        if not ranked:
+            actions = sorted(
+                (a for a in actions if a.visits), key=lambda a: a.visits, reverse=True
+            )
+        if not actions:
+            continue
+        lines = []
+        for rank, action in enumerate(actions, 1):
+            visits = action.visits
+            avg = f"{action.total_score / visits:.4f}" if visits else "n/a"
+            share = visits / max(1, result.total_visits)
+            prefix = f"neural_rank={rank} " if ranked else ""
+            lines.append(
+                f"  {prefix}{action.move_choice} visits={visits} ({share:.2%}) avg_score={avg}"
+            )
+        logger.debug("%s root policy %s:\n%s", side, index, "\n".join(lines))
 
 
 def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
@@ -115,14 +142,15 @@ def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
             final_policy[action] = final_policy.get(action, 0) + sample_chance
             continue
         this_policy = max(mcts_result.side_one, key=lambda x: x.visits)
-        logger.info(
+        logger.log(
+            VERBOSE,
             "Policy {}: {} visited {}% avg_score={} sample_chance_multiplier={}".format(
                 index,
                 this_policy.move_choice,
                 round(100 * this_policy.visits / mcts_result.total_visits, 2),
                 round(this_policy.total_score / this_policy.visits, 3),
                 round(sample_chance, 3),
-            )
+            ),
         )
         for s1_option in mcts_result.side_one:
             final_policy[s1_option.move_choice] = final_policy.get(
@@ -251,8 +279,14 @@ def collect_mcts_results(futures):
     results = []
     for future, chance, index in futures:
         result = future.result()
-        logger.info("Iterations %s: %s", index, result.total_visits)
+        logger.log(VERBOSE, "Iterations %s: %s", index, result.total_visits)
+        log_root_actions(result, index)
         results.append((result, chance, index))
+    logger.info(
+        "Standard MCTS: %s samples, %s iterations",
+        len(results),
+        sum(r.total_visits for r, _, _ in results),
+    )
     return results
 
 
@@ -278,16 +312,16 @@ def search_turn(battle):
 
     num_battles = len(battles)
 
-    logger.info("Searching for a move using MCTS...")
-    logger.info(
-        "Sampling {} battles at {}ms each".format(num_battles, search_time_per_battle)
+    logger.log(
+        VERBOSE,
+        "Sampling {} battles at {}ms each".format(num_battles, search_time_per_battle),
     )
 
     executor = get_search_executor(parallelism)
     futures = []
     for index, (b, chance) in enumerate(battles):
         state = battle_to_poke_engine_state(b).to_string()
-        logger.debug("Calling with %s state: %s", index, state)
+        logger.log(TRACE, "Standard MCTS state %s: %s", index, state)
         fut = executor.submit(
             get_result_from_mcts, state, search_time_per_battle, index
         )
@@ -315,7 +349,8 @@ def search_team_preview(battle):
     )
     team_preview_filters = get_teampreview_filters(battle, our_side_filter, parallelism)
 
-    logger.info(
+    logger.log(
+        VERBOSE,
         "Team preview: %s samples sharing %s ms",
         parallelism,
         FoulPlayConfig.search_time_ms,
@@ -325,17 +360,20 @@ def search_team_preview(battle):
     for index, ((b, chance), tp_filter) in enumerate(
         zip(battles, team_preview_filters)
     ):
-        logger.info(
+        logger.log(
+            VERBOSE,
             "Preview options (%s): side one=%s, side two=%s",
             index,
             len(tp_filter.side_one),
             len(tp_filter.side_two),
         )
         state = battle_to_poke_engine_state(b).to_string()
-        logger.debug("Calling with %s state: %s", index, state)
+        logger.log(TRACE, "Team preview state %s: %s", index, state)
         jobs.append((state, tp_filter, chance))
 
     results = _run_preview_jobs(jobs, deadline, FoulPlayConfig.search_time_ms)
+    for result, _, index in results:
+        log_root_actions(result, index)
     logger.info(
         "Team preview: %.1f ms, iterations %s",
         (monotonic() - started) * 1000,

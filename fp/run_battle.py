@@ -5,7 +5,7 @@ import logging
 from time import monotonic
 
 import constants
-from config import FoulPlayConfig, SaveReplay
+from config import FoulPlayConfig, VERBOSE, SaveReplay
 from data.pkmn_sets import SmogonSets
 from fp.battle import LastUsedMove, Pokemon, Battle, BattleData
 from fp.choice_recovery import ChoiceRecovery
@@ -106,10 +106,10 @@ async def handle_team_preview(battle, ps_websocket_client):
         if pkmn.name in [faint_1, faint_2]:
             continue
         if pkmn.name in [switch_a, switch_b]:
-            logger.info(f"Choosing {pkmn.name} (index={pkmn.index}) as lead")
+            logger.log(VERBOSE, f"Choosing {pkmn.name} (index={pkmn.index}) as lead")
             lead_indices.append(pkmn.index)
         else:
-            logger.info(f"Taking {pkmn.name} (index={pkmn.index}) as reserve")
+            logger.log(VERBOSE, f"Taking {pkmn.name} (index={pkmn.index}) as reserve")
             take_in_reserve_indices.append(pkmn.index)
 
     message = [
