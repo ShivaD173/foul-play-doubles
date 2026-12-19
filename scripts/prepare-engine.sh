@@ -4,14 +4,17 @@
 set -eu
 cd "$(dirname "$0")/.."
 engine=../poke-engine-doubles
-rev=bd4d27c97dc41f32f0a83444cd7eb6907b366781
+rev=b09ed099c543694c7cdf61e80e49951858d6e17e
+if ! git -C "$engine" cat-file -e "$rev^{commit}" 2>/dev/null; then
+    echo "Missing poke-engine-doubles commit $rev. Run git -C $engine fetch origin main before rebuilding." >&2
+    exit 1
+fi
 out=.build/poke-engine-doubles
 mkdir -p .build
 stage=$(mktemp -d .build/engine.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 git -C "$engine" archive "$rev" Cargo.toml Cargo.lock LICENSE src tests poke-engine-py > "$stage/source.tar"
 tar -xf "$stage/source.tar" -C "$stage"
-git apply --directory="$stage" patches/champions-md.patch
 mkdir -p "$out"
 # Retain Cargo's target directory between builds.
 for entry in Cargo.toml Cargo.lock LICENSE src tests poke-engine-py; do

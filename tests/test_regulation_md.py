@@ -107,7 +107,7 @@ def test_tatsugiri_live_and_native_agree(name, form):
     assert live.slot_a.special_attack_boost == 1
 
 
-def test_startup_rejects_unpatched_engine(monkeypatch):
+def test_startup_rejects_pre_md_engine(monkeypatch):
     from fp.search import poke_engine_helpers as helpers
 
     helpers.check_md_engine()

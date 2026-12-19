@@ -9,14 +9,15 @@ This optional integration targets Gen 9 Champions VGC 2026 Reg M-D and M-C with 
 
 Use `--pokemon-format gen9championsvgc2026regmdbo3` for live best-of-three games. The format parser also accepts `gen9championsvgc2026regmd`. The live room loop still expects a best-of-three room. When M-D usage reports for the previous two months are unavailable (HTTP 404), the sampler uses its default Champions spreads with the known team sheet natures.
 
-For an existing installation, activate the environment and rebuild once.
+For an existing installation, fetch the engine revision and rebuild once from the Foul Play directory.
 
 ```sh
+git -C ../poke-engine-doubles fetch origin main
 source .venv/bin/activate
 make neural
 ```
 
-The build extracts the pinned engine revision from the sibling Git repository into `.build/poke-engine-doubles` and applies [the Champions patch](../patches/champions-md.patch) there. Both `poke_engine` and `fp_neural` use that copy. The sibling working tree stays untouched. Run `make prepare-engine` first if building directly with Cargo on a fresh checkout.
+The [pinned engine revision](../scripts/prepare-engine.sh) includes the M-D mechanics. The build extracts it from the sibling Git repository into `.build/poke-engine-doubles` and compiles both `poke_engine` and `fp_neural` from that copy. The sibling working tree stays untouched. Run `make prepare-engine` first if building directly with Cargo on a fresh checkout.
 
 The [Showdown M-D reference](https://github.com/smogon/pokemon-showdown/tree/71f3f3178ae50583272f9686a29c6c3a877f3e6f/data/mods/champions) includes Special Order on all three forms of Mega Tatsugiri. It gives the user one Special Attack stage on Mega Evolution and subsequent entries. The simulator handles the boost. For live updates, the client reads Showdown's boost event once. The M-C checkpoint has no Special Order token, so the encoder leaves that ability ID empty and passes the Mega species, current stats and actual boost stages. This update uses the existing weights.
 
@@ -35,7 +36,6 @@ For a fresh checkout, get these sibling repositories **before** running `make se
 
 ```sh
 git clone https://github.com/ShivaD173/poke-engine-doubles.git ../poke-engine-doubles
-git -C ../poke-engine-doubles checkout --detach bd4d27c97dc41f32f0a83444cd7eb6907b366781
 git clone https://github.com/ShivaD173/openVGCengine.git ../openVGCengine
 git -C ../openVGCengine checkout --detach a9e49278984edfa49e796c4dac292ff9c6e25f6d
 ```
@@ -146,7 +146,7 @@ Team sampling and search share the turn budget. The engine reduces the in-flight
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/bd4d27c97dc41f32f0a83444cd7eb6907b366781/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/b09ed099c543694c7cdf61e80e49951858d6e17e/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

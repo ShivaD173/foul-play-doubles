@@ -1,6 +1,6 @@
 # Remaining Champions issues and integration work
 
-The neural client targets [Champions VGC 2026 Reg M-D](neural-search.md#regulation-m-d) and still accepts M-C. The mechanics inventory below describes the original M-C build. The M-D build applies additional changes during setup.
+The neural client targets [Champions VGC 2026 Reg M-D](neural-search.md#regulation-m-d) and still accepts M-C. The mechanics inventory below describes the original M-C build. The pinned engine includes the M-D changes.
 
 ## Engine mechanics
 
@@ -29,11 +29,10 @@ end-to-end tests against a live Champions server.
 
 ### Champions requires the local engine build
 
-The PyPI package in `requirements.txt` uses Tera and lacks the Champions patch.
+The PyPI package in `requirements.txt` uses Tera and lacks the M-D Mega Evolutions.
 Use [the sibling checkouts and build instructions](neural-search.md#build).
-Running `make neural` installs both native extensions with the same patched
-engine. Installing the unpatched sibling extension afterwards would make
-preview and neural search use different mechanics.
+Running `make neural` builds both native extensions from the same engine
+revision so preview and neural search use the same mechanics.
 
 ### Accuracy/evasion stages are discarded (original finding 20)
 

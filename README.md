@@ -4,10 +4,10 @@ This is a fork of github.com/pmariglia/foul-play for playing doubles.
 
 ## Champions status
 
-For Champions VGC 2026 Reg M-D, use `--pokemon-format gen9championsvgc2026regmdbo3`. Rebuild both native extensions with `make neural` after updating. See
+For Champions VGC 2026 Reg M-D, use `--pokemon-format gen9championsvgc2026regmdbo3`. Follow the [engine update and rebuild steps](docs/neural-search.md#regulation-m-d) after pulling. See
 [known issues and engine installation](docs/known-issues.md). The document links
 the complete remaining-mechanics inventory in the engine fork and explains how
-to use its patched Mega Evolution build instead of the pinned PyPI package.
+to use its Mega Evolution build instead of the pinned PyPI package.
 
 See [search performance](docs/performance.md) for worker reuse, benchmarks,
 and the engine rebuild command for the MCTS optimizations.
