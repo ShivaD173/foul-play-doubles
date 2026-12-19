@@ -8,7 +8,7 @@ import pytest
 from poke_engine import MctsResult, MctsSideResult
 
 from config import FoulPlayConfig, SaveReplay, _FoulPlayConfig
-from fp import run_battle
+from fp import coach, run_battle
 from fp.battle import Battle
 from fp.search import main
 from tests.test_open_team_sheets import sheet
@@ -42,6 +42,53 @@ def test_coach_is_opt_in(monkeypatch, flag):
 def results(*actions):
     rows = [MctsSideResult(pair, 0.0, visits) for pair, visits in actions]
     return [(MctsResult(rows, [], sum(row.visits for row in rows)), 1.0, 0)]
+
+
+def test_preview_sums_both_lead_orders(monkeypatch, capsys):
+    battle = Battle("battle-test")
+    battle.team_preview = True
+    battle.user.reserve = [
+        SimpleNamespace(name=name)
+        for name in (
+            "whimsicott",
+            "regidrago",
+            "rillaboom",
+            "gholdengo",
+            "raichu",
+            "arcanine",
+        )
+    ]
+    monkeypatch.setattr(main, "search_team_preview", Mock())
+    monkeypatch.setattr(
+        main,
+        "selection_probabilities",
+        Mock(
+            return_value=[
+                (("whimsicott,raichu", "regidrago,arcanine"), 0.8079),
+                (("regidrago,raichu", "whimsicott,arcanine"), 0.1921),
+            ]
+        ),
+    )
+    asyncio.run(coach.advise(battle))
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "  100.00%  Lead Whimsicott + Regidrago  |  Bring Rillaboom + Gholdengo in back"
+    ]
+
+
+def test_preview_reranks_unique_lineups_before_cutoff():
+    first = ("whimsicott,raichu", "regidrago,arcanine")
+    different_back = ("whimsicott,raichu", "regidrago,gholdengo")
+    different_leads = ("whimsicott,raichu", "rillaboom,arcanine")
+    grouped = coach._group_preview(
+        [
+            (different_back, 0.28),
+            (first, 0.25),
+            (different_leads, 0.20),
+            (("whimsicott,arcanine", "regidrago,raichu"), 0.15),
+            (("regidrago,arcanine", "whimsicott,raichu"), 0.12),
+        ]
+    )
+    assert grouped == [(first, 0.52), (different_back, 0.28), (different_leads, 0.20)]
 
 
 def test_manual_battle_uses_actual_team_and_never_sends_choices(monkeypatch, capsys):

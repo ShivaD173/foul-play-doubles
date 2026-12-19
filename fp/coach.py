@@ -13,6 +13,18 @@ def _name(species):
     return pokedex.get(species, {}).get("name", species).title()
 
 
+def _group_preview(policy):
+    """Sum equivalent lineups, displaying the most likely order for each."""
+    lineups = {}
+    for pair, probability in policy:
+        leads, omitted = zip(*(choice.split(",") for choice in pair))
+        key = frozenset(leads), frozenset(omitted)
+        # The final policy is sorted by probability, so keep its first order.
+        first, total = lineups.get(key, (pair, 0.0))
+        lineups[key] = first, total + probability
+    return sorted(lineups.values(), key=lambda row: row[1], reverse=True)
+
+
 def _preview(battle, pair):
     # Each preview action encodes one lead and one Pokémon left behind.
     leads, omitted = zip(*(choice.split(",") for choice in pair))
@@ -72,8 +84,8 @@ async def advise(battle):
     results = await asyncio.to_thread(search, battle)
     lines = [f"Coach | {phase} | Bot selection probability"]
     policy = main.selection_probabilities(results)
-    # Preview can have 180 eligible lineups. Keep the leaders on screen
-    # without renormalizing their probabilities or hiding any turn choices.
+    if battle.team_preview:
+        policy = _group_preview(policy)
     shown = policy[:5] if battle.team_preview else policy
     for pair, probability in shown:
         if battle.team_preview:
