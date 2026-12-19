@@ -2947,7 +2947,9 @@ def _do_check(
                 damage_dealt.target_side.identifier,
                 damage_dealt.target_slot.identifier,
                 damage_dealt.move,
-                damage_dealt.target_slot.last_selected_move.move,
+                # A human's unrevealed choice is unknown in coach mode.
+                damage_dealt.target_slot.last_selected_move.move
+                or constants.DO_NOTHING_MOVE,
             )
         else:
             raise ValueError("Invalid check_type: {}".format(check_type))

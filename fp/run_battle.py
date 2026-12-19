@@ -8,7 +8,8 @@ from config import FoulPlayConfig, SaveReplay
 from data.pkmn_sets import SmogonSets
 from fp.battle import LastUsedMove, Pokemon, Battle, BattleData
 from fp.choice_recovery import ChoiceRecovery
-from fp.search.helpers import format_decision
+from fp.coach import advise
+from fp.search.helpers import format_decision, requested_choice
 from fp.battle_modifier import async_update_battle
 from fp.helpers import normalize_name
 from fp.search.main import find_best_move, find_best_move_teampreview
@@ -68,14 +69,7 @@ async def async_pick_move(battle):
     choice_a, choice_b = await loop.run_in_executor(None, find_best_move, battle_copy)
 
     def prepare_choice(slot, search_slot, choice):
-        # The engine uses No Move for both recharge and ordinary passes.
-        # Showdown requires an explicit move only on a recharge turn.
-        if (
-            choice == "No Move"
-            and not any(battle.force_switch)
-            and "mustrecharge" in search_slot.active.volatile_statuses
-        ):
-            choice = "recharge"
+        choice = requested_choice(battle_copy, search_slot, choice)
         slot.last_selected_move = LastUsedMove(
             slot.active.name, choice.split(",")[0], battle.turn
         )
@@ -94,6 +88,10 @@ async def handle_team_preview(battle, ps_websocket_client):
     battle_copy.opponent.slot_a.active = Pokemon.get_dummy()
     battle_copy.opponent.slot_b.active = Pokemon.get_dummy()
     battle_copy.team_preview = True
+
+    if FoulPlayConfig.coach:
+        await advise(battle_copy)
+        return
 
     (switch_a, switch_b), (faint_1, faint_2) = await async_pick_move_teampreview(
         battle_copy
@@ -225,6 +223,8 @@ async def start_standard_battle(
     battle.user.reserve.insert(0, battle.user.slot_b.active)
     battle.user.slot_a.active = None
     battle.user.slot_b.active = None
+    if FoulPlayConfig.coach:
+        print(f"Showdown room | /join {battle.battle_tag}", flush=True)
     await handle_team_preview(battle, ps_websocket_client)
     return battle
 
@@ -244,7 +244,8 @@ async def start_battle(
         team_dict=team_dict,
     )
 
-    await ps_websocket_client.send_message(battle.battle_tag, ["/timer on"])
+    if not FoulPlayConfig.coach:
+        await ps_websocket_client.send_message(battle.battle_tag, ["/timer on"])
 
     return battle
 
@@ -296,6 +297,10 @@ async def pokemon_battle(
             return winner, True, battle.battle_data
         else:
             action_required = await async_update_battle(battle, msg)
+            if FoulPlayConfig.coach:
+                if action_required and not battle.wait:
+                    await advise(battle)
+                continue
             if await choice_recovery.recover(ps_websocket_client, battle, msg):
                 continue
             if action_required and not battle.wait:

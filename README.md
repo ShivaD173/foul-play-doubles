@@ -12,6 +12,30 @@ to use its Mega Evolution build instead of the pinned PyPI package.
 See [search performance](docs/performance.md) for worker reuse, benchmarks,
 and the engine rebuild command for the MCTS optimizations.
 
+## Coach mode
+
+Append `--coach` (alias `--advice`) to your usual `python run.py` command.
+Sign into Showdown on the same account and use the printed room name to
+join the battle. Matchmaking and team upload still use your selected bot
+mode. You choose your team, moves, switches and best-of-three ready checks
+in Showdown. Coach mode leaves the timer alone and never submits a default
+choice after a rejection.
+
+The terminal shows the five most likely preview lineups and every eligible
+turn choice, highest probability first. For example,
+
+```text
+Coach | Turn 1 | Bot selection probability
+   81.76%  Raichu (Mega) → Zap Cannon → Gholdengo (foe 2)  |  Arcanine → Protect
+   18.24%  Raichu → switch to Dragonite  |  Arcanine → Protect
+```
+
+Percentages describe how often the bot would select each pair after its
+85% visit cutoff and softmax. A 100% choice means only one pair qualified.
+These percentages do not estimate your chance of winning. The coach uses the
+four Pokémon you actually bring. It works with standard and neural search.
+Use `--log-level INFO` to include search diagnostics and raw visit shares.
+
 ## Neural move ranking and leaf values
 
 For the optional Champions M-D and M-C build, follow the [sibling checkout and

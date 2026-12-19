@@ -173,6 +173,7 @@ class _FoulPlayConfig:
     password: str
     avatar: str
     bot_mode: BotModes
+    coach: bool = False
     pokemon_format: str = ""
     smogon_stats: str = None
     neural_checkpoint: Optional[str] = None
@@ -209,6 +210,13 @@ class _FoulPlayConfig:
         parser.add_argument("--ps-avatar", default=None)
         parser.add_argument(
             "--bot-mode", required=True, choices=[e.name for e in BotModes]
+        )
+        parser.add_argument(
+            "--coach",
+            "--advice",
+            action="store_true",
+            help="Print team and turn recommendations with selection probabilities. "
+            "You submit choices manually in Showdown.",
         )
         parser.add_argument(
             "--user-to-challenge",
@@ -264,7 +272,10 @@ class _FoulPlayConfig:
             default=None,
             help="If bot_mode is `accept_challenge`, the room to join while waiting",
         )
-        parser.add_argument("--log-level", default="DEBUG", help="Python logging level")
+        parser.add_argument(
+            "--log-level",
+            help="Python logging level (default DEBUG, WARNING in coach mode)",
+        )
         parser.add_argument(
             "--log-to-file",
             action="store_true",
@@ -294,6 +305,7 @@ class _FoulPlayConfig:
         self.password = args.ps_password
         self.avatar = args.ps_avatar
         self.bot_mode = BotModes[args.bot_mode]
+        self.coach = args.coach
         self.pokemon_format = args.pokemon_format
         self.smogon_stats = args.smogon_stats_format
         self.search_time_ms = args.search_time_ms
@@ -304,7 +316,7 @@ class _FoulPlayConfig:
         self.user_to_challenge = args.user_to_challenge
         self.save_replay = SaveReplay[args.save_replay]
         self.room_name = args.room_name
-        self.log_level = args.log_level
+        self.log_level = args.log_level or ("WARNING" if self.coach else "DEBUG")
         self.log_to_file = args.log_to_file
 
     def validate_config(self):

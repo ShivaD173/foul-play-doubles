@@ -100,7 +100,8 @@ def populate_spreads(battle: Battle, index: int):
             )
 
 
-def select_move_from_mcts_results(mcts_results: list[(MctsResult, float, int)]) -> str:
+def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
+    """Return eligible joint actions in descending order of selection probability."""
     final_policy = {}
     for mcts_result, sample_chance, index in mcts_results:
         this_policy = max(mcts_result.side_one, key=lambda x: x.visits)
@@ -138,9 +139,15 @@ def select_move_from_mcts_results(mcts_results: list[(MctsResult, float, int)]) 
         weights.append(math.exp((relative - 1) / MOVE_TEMPERATURE))
 
     total = sum(weights)
+    return [(action, weight / total) for action, weight in zip(candidates, weights)]
+
+
+def select_move_from_mcts_results(mcts_results):
+    policy = selection_probabilities(mcts_results)
     logger.info("Final selection probabilities:")
-    for action, weight in zip(candidates, weights):
-        logger.info("\t%.2f%%: %s", 100 * weight / total, action)
+    for action, probability in policy:
+        logger.info("\t%.2f%%: %s", 100 * probability, action)
+    candidates, weights = zip(*policy)
     choice = random.choices(candidates, weights=weights)[0]
     logger.info("Selected action: %s", choice)
     return choice
@@ -229,10 +236,14 @@ def collect_mcts_results(futures):
 
 
 def find_best_move(battle):
+    return select_move_from_mcts_results(search_turn(battle))
+
+
+def search_turn(battle):
     if FoulPlayConfig.neural_checkpoint:
         from fp.search.neural import search_samples
 
-        return select_move_from_mcts_results(search_samples(battle))
+        return search_samples(battle)
 
     num_teams = 4
     parallelism = FoulPlayConfig.parallelism
@@ -256,15 +267,14 @@ def find_best_move(battle):
         )
         futures.append((fut, chance, index))
 
-    mcts_results = collect_mcts_results(futures)
-
-    choice = select_move_from_mcts_results(mcts_results)
-    logger.info("Choice: {}".format(choice))
-
-    return choice
+    return collect_mcts_results(futures)
 
 
 def find_best_move_teampreview(battle):
+    return select_move_from_mcts_results(search_team_preview(battle))
+
+
+def search_team_preview(battle):
     parallelism = max(1, FoulPlayConfig.parallelism // 2)
     search_time_per_battle = min(40_000, FoulPlayConfig.search_time_ms * 2)
 
@@ -305,9 +315,4 @@ def find_best_move_teampreview(battle):
         )
         futures.append((fut, chance, index))
 
-    mcts_results = collect_mcts_results(futures)
-
-    choice = select_move_from_mcts_results(mcts_results)
-    logger.info("Choice: {}".format(choice))
-
-    return choice
+    return collect_mcts_results(futures)

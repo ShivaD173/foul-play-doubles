@@ -6,6 +6,17 @@ from data import all_move_json
 logger = logging.getLogger(__name__)
 
 
+def requested_choice(battle, slot, choice):
+    # The engine uses No Move for both recharge and ordinary passes.
+    if (
+        choice == "No Move"
+        and not any(battle.force_switch)
+        and "mustrecharge" in slot.active.volatile_statuses
+    ):
+        return "recharge"
+    return choice
+
+
 def format_decision(battle, slot, decision):
     # Preserve the MCTS-selected target and transformation in Showdown syntax.
 

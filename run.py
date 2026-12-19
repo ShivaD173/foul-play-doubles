@@ -45,6 +45,12 @@ def check_dictionaries_are_unmodified(original_pokedex, original_move_json):
 async def run_foul_play():
     FoulPlayConfig.configure()
     init_logging(FoulPlayConfig.log_level, FoulPlayConfig.log_to_file)
+    if FoulPlayConfig.coach:
+        print(
+            "Coach mode on. Submit your team, moves, switches and ready checks "
+            "in Showdown on the same account.",
+            flush=True,
+        )
     apply_mods(FoulPlayConfig.pokemon_format)
     if FoulPlayConfig.pokemon_format.removesuffix("bo3") == "gen9championsvgc2026regmd":
         from fp.search.poke_engine_helpers import check_md_engine
@@ -133,9 +139,13 @@ async def run_foul_play():
 
             if best_of_3_wins == 2 or best_of_3_loss == 2:
                 break
-            await ps_websocket_client.send_message(
-                best_of_3_room_name, [f"/msgroom {best_of_3_room_name},/confirmready"]
-            )
+            if FoulPlayConfig.coach:
+                print(f"Ready up in Showdown | /join {best_of_3_room_name}", flush=True)
+            else:
+                await ps_websocket_client.send_message(
+                    best_of_3_room_name,
+                    [f"/msgroom {best_of_3_room_name},/confirmready"],
+                )
 
         logger.info("Set complete W: {}\tL: {}".format(best_of_3_wins, best_of_3_loss))
         await ps_websocket_client.leave_battle(best_of_3_room_name)
