@@ -47,11 +47,14 @@ def offline(monkeypatch):
     monkeypatch.setattr(attach.SmogonSets, "get_pokemon_from_sets", lambda _: None)
 
 
-def test_attach_only_logs_in_and_joins_account_battle(monkeypatch):
+@pytest.mark.parametrize("flags", [[], ["--allow-spectators"]])
+def test_attach_only_logs_in_and_joins_account_battle(monkeypatch, flags):
     config = _FoulPlayConfig()
     monkeypatch.setattr(run, "FoulPlayConfig", config)
     monkeypatch.setattr(attach, "FoulPlayConfig", config)
-    monkeypatch.setattr(sys, "argv", ["run.py", "--attach", "--ps-username", "Bot"])
+    monkeypatch.setattr(
+        sys, "argv", ["run.py", "--attach", "--ps-username", "Bot", *flags]
+    )
     monkeypatch.setattr(run, "getpass", lambda _: "test")
     monkeypatch.setattr(run, "init_logging", Mock())
     monkeypatch.setattr(run, "load_team", Mock(side_effect=AssertionError))

@@ -187,6 +187,7 @@ class _FoulPlayConfig:
     avatar: str
     bot_mode: BotModes
     allow_ladder_bots: Optional[bool] = None
+    allow_spectators: bool = False
     coach: bool = False
     battle_room: Optional[str] = None
     pokemon_format: str = ""
@@ -240,6 +241,11 @@ class _FoulPlayConfig:
             help="Opt in to bot opponents on the ladder (/allowbots).",
         )
         parser.set_defaults(allow_ladder_bots=None)
+        parser.add_argument(
+            "--allow-spectators",
+            action="store_true",
+            help="Request public listing for new ladder battles and challenges (hidden by default).",
+        )
         parser.add_argument(
             "--attach",
             action="store_true",
@@ -368,6 +374,7 @@ class _FoulPlayConfig:
         self.avatar = args.ps_avatar
         self.bot_mode = BotModes[args.bot_mode]
         self.allow_ladder_bots = args.allow_ladder_bots
+        self.allow_spectators = args.allow_spectators
         self.coach = args.coach
         self.battle_room = args.battle_room
         self.pokemon_format = args.pokemon_format

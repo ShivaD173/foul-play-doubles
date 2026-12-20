@@ -36,12 +36,14 @@ def arguments(mode, *flags):
         ("search_ladder", ["--block-bots"], ["|/blockbots"]),
         ("search_ladder", ["--allow-bots"], ["|/allowbots"]),
         ("search_ladder", ["--coach", "--block-bots"], ["|/blockbots"]),
+        ("accept_challenge", [], []),
         ("challenge_user", ["--user-to-challenge", "Other", "--block-bots"], []),
     ],
 )
-def test_ladder_preference_sent_once_before_search(
-    monkeypatch, mode, flags, preference
-):
+@pytest.mark.parametrize("public", [False, True])
+def test_matchmaking_preferences(monkeypatch, mode, flags, preference, public):
+    if public:
+        flags = [*flags, "--allow-spectators"]
     monkeypatch.setattr(sys, "argv", arguments(mode, *flags))
     monkeypatch.setattr(run, "FoulPlayConfig", _FoulPlayConfig())
     for name in ("init_logging", "apply_mods", "warmup_preview_workers"):
@@ -53,23 +55,31 @@ def test_ladder_preference_sent_once_before_search(
 
     client = PSWebsocketClient()
     client.websocket = AsyncMock()
-    client.websocket.recv.side_effect = [
-        ">game-bestof3-test\n|init|battle",
-        ">game-bestof3-test\n|deinit",
-    ] * 2
+    client.username = "Bot"
+    incoming = []
+    if mode == "accept_challenge":
+        incoming.append("|pm| Other| Bot|/challenge|gen9championsvgc2026regmcbo3|||")
+    client.websocket.recv.side_effect = (
+        incoming
+        + [
+            ">game-bestof3-test\n|init|battle",
+            ">game-bestof3-test\n|deinit",
+        ]
+    ) * 2
     client.login = AsyncMock()
     monkeypatch.setattr(PSWebsocketClient, "create", AsyncMock(return_value=client))
     asyncio.run(run.run_foul_play())
 
-    commands = [
-        call.args[0].split()[0] for call in client.websocket.send.await_args_list
-    ]
-    matchmaking = {"|/allowbots", "|/blockbots", "|/search", "|/challenge"}
-    queue = "|/search" if mode == "search_ladder" else "|/challenge"
-    assert [cmd for cmd in commands if cmd in matchmaking] == preference + [
-        queue,
-        queue,
-    ]
+    queue = {
+        "search_ladder": "|/search gen9championsvgc2026regmcbo3",
+        "challenge_user": "|/challenge Other,gen9championsvgc2026regmcbo3",
+        "accept_challenge": "|/accept Other",
+    }[mode]
+    visibility = "|/hidenext off" if public else "|/hidenext"
+    commands = [call.args[0] for call in client.websocket.send.await_args_list]
+    assert [cmd for cmd in commands if not cmd.startswith(("|/utm ", "|/leave "))] == (
+        preference + [visibility, queue] * 2
+    )
 
 
 def test_ladder_preferences_conflict(monkeypatch, capsys):

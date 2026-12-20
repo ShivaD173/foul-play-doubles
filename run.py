@@ -90,6 +90,8 @@ async def run_foul_play():
 
     await ps_websocket_client.login()
 
+    ps_websocket_client.allow_spectators = FoulPlayConfig.allow_spectators
+
     original_pokedex = deepcopy(pokedex)
     original_move_json = deepcopy(all_move_json)
 

@@ -26,6 +26,16 @@ for challenges and `--attach`.
 Showdown applies the filter to accounts it recognizes as bots. Two accounts
 marked as bots can still be paired with each other.
 
+## Spectators
+
+Add `--allow-spectators` to request a public listing for each new ladder
+battle or challenge, including in coach mode. Foul Play sends `/hidenext off`.
+Your opponent can still hide the battle or restrict access.
+
+By default, Foul Play sends `/hidenext` to hide the battle from public lists.
+People with the link can still spectate unless access is restricted.
+`--attach` leaves the existing battle’s visibility unchanged.
+
 ## Coach mode
 
 ### Join a battle already in progress
