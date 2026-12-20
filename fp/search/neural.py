@@ -104,11 +104,23 @@ def search(states, model, **budget):
             if key in budget:
                 settings[key] = budget.pop(key)
         cache = InferenceCache(model, capacity=settings["cache_size"])
-        budget.update({k: v for k, v in settings.items() if k != "cache_size"})
+        budget.update(
+            {k: v for k, v in settings.items() if k != "cache_size" and v is not None}
+        )
         budget.setdefault("batch_size", model.batch_size)
+    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 10 and any(
+        key.startswith("root_") for key in budget
+    ):
+        raise RuntimeError(
+            "Rebuild with 'make neural' to enable root widening overrides"
+        )
     result = fp_neural.search(states, cache or model, **budget)
     result["inference_hits"] = cache.hits if cache is not None else 0
     if cache is not None:
+        # Report the effective root settings, including per-search overrides.
+        for key in ("our_widening", "opp_widening", "max_actions"):
+            if settings["root_" + key] is None:
+                settings["root_" + key] = settings[key]
         result.update(
             **settings,
             inference_evictions=cache.evictions,

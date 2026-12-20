@@ -7,6 +7,50 @@ ties at the cutoff. Both slots together form one action. Rank 1 is the
 first move pair in neural order, before MCTS. Live selection uses 85%.
 This audit stops before the endgame tiebreaker and softmax.
 
+## Widening only at the root
+
+The [paired root comparison](action-cap-root.csv) uses all five positions
+with at least 64 legal actions in the original one-per-game sample. Each
+position gets 4,096 simulations with normal widening, four opponent draws,
+batch 64, VL 0.05, CPU BF16 and seed base 515. The order of the three
+settings rotates by position. Both sides use the same root exponent.
+Every deeper decision keeps exponent 0.30 and cap 16.
+
+| Root cap | Root exponent | Our actions tried per position | Mean depth | Mean CPU time per search | Positions with a visit leader past rank 16 |
+|---:|---:|---:|---:|---:|---:|
+| 32 | 0.40 | 28 | 1.846 | 13.29 s | 0/5 |
+| 32 | 0.50 | 32 | 1.589 | 12.04 s | 1/5 |
+| 64 | 0.50 | 64 | 1.469 | 11.27 s | 1/5 |
+
+At 0.50, increasing the cap from 32 to 64 left the visit leader unchanged
+in all five positions. Ranks 33–64 received **8,590 of 20,480 visits (41.9%)**.
+Rank 46 in `g17-p2-t1` received 144 visits versus 184 for the leader, the
+only action beyond 32 to reach 75%. None reached 80% or 85%. Changing
+the exponent from 0.40 to 0.50 at cap 32 changed the leader in three
+positions. The fixed simulation budget allows depth comparisons, but
+the faster runs could fit more simulations in a fixed time.
+
+At this budget, 0.40 can admit at most 28 of our actions. At 0.50, rank 64
+becomes eligible after 3,970 root visits, leaving only 126 simulations.
+Opponent replies widen separately per configuration, so the opponent
+may see fewer options. This small sample focuses on wide positions and
+does not estimate win rate or performance at longer budgets.
+
+To repeat one setting after rebuilding with `make neural`, run the command
+below. For the other two runs, use root cap 32 and set both root exponents
+to 0.40 or 0.50. Choose a separate output file for each run.
+
+```sh
+python scripts/benchmark_action_cap.py --natural \
+  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-device cpu --neural-precision bf16 --neural-threads 4 \
+  --neural-batch-size 64 --neural-virtual-loss 0.05 \
+  --neural-max-actions 16 --neural-our-widening 0.30 --neural-opp-widening 0.30 \
+  --neural-root-max-actions 64 --neural-root-our-widening 0.50 --neural-root-opp-widening 0.50 \
+  --seed 515 --iterations 4096 --output root64.csv \
+  --only g06-p1-t1 g09-p1-t1 g13-p2-t2 g17-p2-t1 g19-p2-t1
+```
+
 ## Cap 64 with 0.50 widening
 
 Both sides used exponent 0.50. The [512-simulation screen](action-cap-50-screen.csv)

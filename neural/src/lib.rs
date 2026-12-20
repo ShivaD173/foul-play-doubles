@@ -8,7 +8,7 @@ use numpy::{IntoPyArray, PyReadonlyArray1};
 use observe::Batch;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
-use shared::{Request, SearchPolicy, Walk, World};
+use shared::{Request, SearchPolicy, Walk, Widening, World};
 use std::time::{Duration, Instant};
 
 // poke_engine's Python extension already embeds mimalloc. On macOS both
@@ -48,7 +48,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None, diagnostics=false, benchmark_open_root=false))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None, diagnostics=false, benchmark_open_root=false, root_our_widening=None, root_opp_widening=None, root_max_actions=None))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -69,6 +69,9 @@ fn search<'py>(
     cancelled: Option<&Bound<'py, PyAny>>,
     diagnostics: bool,
     benchmark_open_root: bool,
+    root_our_widening: Option<f64>,
+    root_opp_widening: Option<f64>,
+    root_max_actions: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -91,15 +94,29 @@ fn search<'py>(
             "invalid samples, batch size, masks or budget",
         ));
     }
-    if !(0.0..=1.0).contains(&our_widening) || !(0.0..=1.0).contains(&opp_widening) {
-        return Err(PyValueError::new_err(
-            "widening exponents must be between 0 and 1",
-        ));
-    }
-    if !(1..=64).contains(&max_actions) {
-        return Err(PyValueError::new_err(
-            "max_actions must be between 1 and 64",
-        ));
+    let descendants = Widening {
+        our_widening,
+        opp_widening,
+        max_actions,
+    };
+    let root = Widening {
+        our_widening: root_our_widening.unwrap_or(our_widening),
+        opp_widening: root_opp_widening.unwrap_or(opp_widening),
+        max_actions: root_max_actions.unwrap_or(max_actions),
+    };
+    for limits in [root, descendants] {
+        if !(0.0..=1.0).contains(&limits.our_widening)
+            || !(0.0..=1.0).contains(&limits.opp_widening)
+        {
+            return Err(PyValueError::new_err(
+                "widening exponents must be between 0 and 1",
+            ));
+        }
+        if !(1..=64).contains(&limits.max_actions) {
+            return Err(PyValueError::new_err(
+                "max_actions must be between 1 and 64",
+            ));
+        }
     }
     if !(0.0..=255.0).contains(&virtual_loss) {
         return Err(PyValueError::new_err(
@@ -107,9 +124,8 @@ fn search<'py>(
         ));
     }
     let policy = SearchPolicy {
-        our_widening,
-        opp_widening,
-        max_actions,
+        root,
+        descendants,
         benchmark_open_root,
         virtual_loss: virtual_loss as f32,
     };
@@ -146,7 +162,7 @@ fn search<'py>(
     let mut started = 0;
     let mut depths = [0u32; 7];
     // One counter tuple per selectable joint action, independent of tree size.
-    let mut finishes = vec![(0u32, 0u32, 0u32); max_actions];
+    let mut finishes = vec![(0u32, 0u32, 0u32); root.max_actions];
     let mut estimate = Duration::ZERO;
     let limit = if forced { 0 } else { limit };
     let mut next_poll = start;
@@ -312,7 +328,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 9)?;
+    m.add("SEARCH_API_VERSION", 10)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

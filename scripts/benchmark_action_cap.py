@@ -77,7 +77,16 @@ def run(position, args, model):
     )
     (world,) = result["worlds"]
     arms = [(a.move_choice, a.visits) for a in world.side_one]
-    return summarize(position, arms, result.get("opponent_rank_visits", []))
+    row = summarize(position, arms, result.get("opponent_rank_visits", []))
+    row.update(
+        root_our_widening=result["root_our_widening"] if args.natural else None,
+        root_opp_widening=result["root_opp_widening"] if args.natural else None,
+        root_max_actions=result["root_max_actions"],
+        mean_depth=result["mean_depth"],
+        elapsed_ms=result["elapsed_ms"],
+        tried=result["root_actions_visited"][0],
+    )
+    return row
 
 
 def report(rows, max_actions):
@@ -131,6 +140,14 @@ def main():
         help="Use normal progressive widening at the root as well as below it",
     )
     args = parser.parse_args()
+    if not args.natural and (
+        args.neural_root_our_widening is not None
+        or args.neural_root_opp_widening is not None
+    ):
+        print(
+            "Opening the entire root prefix. Use --natural to apply root exponents.",
+            file=sys.stderr,
+        )
     if args.vl_sweep:
         parser.error("Use one --neural-virtual-loss per audit")
     if args.iterations < 0 or args.search_time_ms < 0:
@@ -169,7 +186,7 @@ def main():
                 f"{len(rows)}/{len(positions)} {row['position']} leader rank {row['leader_rank']}",
                 flush=True,
             )
-    report(rows, args.neural_max_actions)
+    report(rows, args.neural_root_max_actions or args.neural_max_actions)
 
 
 if __name__ == "__main__":

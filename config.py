@@ -83,6 +83,9 @@ class NeuralSearchOptions:
     max_actions: int = 16
     virtual_loss: float = 1.0
     cache_size: int = 16384
+    root_our_widening: Optional[float] = None
+    root_opp_widening: Optional[float] = None
+    root_max_actions: Optional[int] = None
 
     @classmethod
     def from_args(cls, args):
@@ -164,6 +167,23 @@ def add_neural_options(parser, *, live):
         metavar="N",
         default=NeuralSearchOptions.max_actions,
         help="Maximum eligible command pairs per side at any node, 1 to 64 (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-root-our-widening",
+        type=exponent,
+        help="Our root exponent, 0 to 1 (defaults to --neural-our-widening)",
+    )
+    parser.add_argument(
+        "--neural-root-opp-widening",
+        type=exponent,
+        help="Opponent root exponent, 0 to 1 (defaults to --neural-opp-widening)",
+    )
+    parser.add_argument(
+        "--neural-root-max-actions",
+        type=int,
+        choices=range(1, 65),
+        metavar="N",
+        help="Root command pairs per side, 1 to 64 (defaults to --neural-max-actions)",
     )
     loss = parser.add_mutually_exclusive_group()
     if not live:

@@ -69,12 +69,28 @@ def test_neural_options_for_live_and_offline_search():
         assert NeuralSearchOptions.from_args(
             parser.parse_args(custom)
         ) == NeuralSearchOptions(0.40, 0.35, 8, 0.2, 2048)
+        root = [
+            *custom,
+            "--neural-root-our-widening",
+            "0",
+            "--neural-root-opp-widening",
+            "0.5",
+            "--neural-root-max-actions",
+            "64",
+        ]
+        assert NeuralSearchOptions.from_args(
+            parser.parse_args(root)
+        ) == NeuralSearchOptions(0.40, 0.35, 8, 0.2, 2048, 0.0, 0.5, 64)
         for option, bad in [
             ("our-widening", "nan"),
             ("opp-widening", "1.1"),
             ("our-widening", "-0.1"),
             ("max-actions", "0"),
             ("max-actions", "65"),
+            ("root-our-widening", "nan"),
+            ("root-opp-widening", "1.1"),
+            ("root-max-actions", "0"),
+            ("root-max-actions", "65"),
             ("virtual-loss", "-0.01"),
             ("virtual-loss", "255.01"),
             ("virtual-loss", "nan"),
@@ -242,6 +258,8 @@ def test_configurable_widening_and_virtual_loss(native):
             assert sum(n for _, _, n in side) == visits == 512
         counts = (sum(n > 0 for _, _, n in ours), sum(n > 0 for _, _, n in theirs))
         assert result["root_actions_visited"] == [counts[0]]
+        cap = options.get("root_max_actions", options.get("max_actions", 16))
+        assert len(result["root_finishes"]) == min(cap, len(ours))
         return counts, (result["worlds"], result["depth_counts"])
 
     counts, default = run()
@@ -259,6 +277,17 @@ def test_configurable_widening_and_virtual_loss(native):
         4,
     )
     assert run(max_actions=1, virtual_loss=0)[0] == (1, 1)
+    assert (
+        default
+        == run(root_our_widening=0.30, root_opp_widening=0.25, root_max_actions=16)[1]
+    )
+    assert run(max_actions=1, root_max_actions=6, root_opp_widening=0)[0] == (6, 1)
+    assert run(root_max_actions=3, root_our_widening=0)[0] == (1, 3)
+    # A fixed root must still allow deeper nodes to use their own settings.
+    narrow = run(root_max_actions=1, max_actions=1)
+    wide = run(root_max_actions=1, max_actions=16)
+    assert narrow[0] == wide[0] == (1, 1)
+    assert narrow[1][1] != wide[1][1]
     fractional = run(virtual_loss=0.2)[1]
     assert fractional != run(virtual_loss=0)[1]
     assert fractional != default
@@ -268,6 +297,10 @@ def test_configurable_widening_and_virtual_loss(native):
         dict(our_widening=float("nan")),
         dict(opp_widening=1.1),
         dict(max_actions=0),
+        dict(root_our_widening=float("nan")),
+        dict(root_opp_widening=-0.1),
+        dict(root_max_actions=0),
+        dict(root_max_actions=65),
         dict(virtual_loss=-0.01),
         dict(virtual_loss=255.000001),
         dict(virtual_loss=float("nan")),
@@ -857,10 +890,22 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         from fp.search.neural import search
 
         model.batch_size = 16
-        report = search([OPENING], model, milliseconds=0, iterations=64)
+        report = search(
+            [OPENING],
+            model,
+            milliseconds=0,
+            iterations=64,
+            root_max_actions=32,
+            root_our_widening=0,
+            opp_widening=0.4,
+        )
         assert report["simulations"] == 64
         assert report["cache_size"] == 16384
         assert report["max_actions"] == 16
+        assert report["root_max_actions"] == 32
+        assert report["root_our_widening"] == 0
+        assert report["root_opp_widening"] == 0.4
+        assert report["root_actions_visited"] == [1]
         assert set(moves_seen) == {device}
         assert {d for d, _ in batches_seen} == {device}
         assert report["encoder_batches"] == len(batches_seen)

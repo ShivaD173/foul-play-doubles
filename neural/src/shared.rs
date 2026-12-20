@@ -14,15 +14,21 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
-pub struct SearchPolicy {
+pub struct Widening {
     pub our_widening: f64,
     pub opp_widening: f64,
     pub max_actions: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct SearchPolicy {
+    pub root: Widening,
+    pub descendants: Widening,
     pub benchmark_open_root: bool,
     pub virtual_loss: f32,
 }
 
-impl SearchPolicy {
+impl Widening {
     fn width(&self, visits: u32, legal: usize, exponent: f64) -> usize {
         let k = (visits.max(1) as f64).powf(exponent).ceil() as usize;
         k.min(self.max_actions).min(legal)
@@ -642,6 +648,11 @@ impl<'a> Walk<'a> {
                 None => (&opts.s1, private_n, binding.pending.get(), &binding.ours),
             };
             let policy = &self.world.policy;
+            let widening = if node.root {
+                &policy.root
+            } else {
+                &policy.descendants
+            };
             let select = |arms: &[MoveNode],
                           visits: u32,
                           exponent: f64,
@@ -650,9 +661,9 @@ impl<'a> Walk<'a> {
                 // Offline cap audit: admit the entire prefix at the root so
                 // low ranks can compete even with small iteration budgets.
                 let k = if node.root && policy.benchmark_open_root {
-                    policy.max_actions.min(arms.len())
+                    widening.max_actions.min(arms.len())
                 } else {
-                    policy.width(visits, arms.len(), exponent)
+                    widening.width(visits, arms.len(), exponent)
                 };
                 if k <= 1 {
                     return 0;
@@ -667,11 +678,11 @@ impl<'a> Walk<'a> {
                     counts.select(&arms[..k], visits.max(1), policy.virtual_loss)
                 }
             };
-            let i = select(ours, our_n, policy.our_widening, our_pending, our_counts);
+            let i = select(ours, our_n, widening.our_widening, our_pending, our_counts);
             let j = select(
                 &opts.s2,
                 private_n,
-                policy.opp_widening,
+                widening.opp_widening,
                 binding.pending.get(),
                 &binding.theirs,
             );
@@ -760,14 +771,18 @@ mod tests {
     use super::*;
 
     fn fixture() -> World {
+        let widening = Widening {
+            our_widening: 0.5,
+            opp_widening: 0.5,
+            max_actions: MAX_WIDEN,
+        };
         World::new(
             State::deserialize(include_str!("../opening.state").trim()),
             1,
             [0; 2],
             SearchPolicy {
-                our_widening: 0.5,
-                opp_widening: 0.5,
-                max_actions: MAX_WIDEN,
+                root: widening,
+                descendants: widening,
                 benchmark_open_root: false,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
             },
@@ -796,12 +811,10 @@ mod tests {
 
     #[test]
     fn width_is_bounded_at_every_depth() {
-        let policy = SearchPolicy {
+        let policy = Widening {
             our_widening: 0.3,
             opp_widening: 0.25,
             max_actions: 16,
-            benchmark_open_root: false,
-            virtual_loss: 1.0,
         };
         assert_eq!(policy.width(0, 60, policy.our_widening), 1);
         assert_eq!(policy.width(13453, 60, policy.our_widening), 16);
@@ -971,7 +984,7 @@ mod tests {
         assert_eq!(opts.s1[0].move_choice, first);
         assert_eq!(opts.s2[0].move_choice, second);
         for n in [1, 25, 10000] {
-            assert_eq!(world.policy.width(n, 100, 0.5), widen_k(n, 100));
+            assert_eq!(world.policy.descendants.width(n, 100, 0.5), widen_k(n, 100));
         }
         drop(w);
         assert_eq!(before, world.result());

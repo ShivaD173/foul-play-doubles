@@ -89,6 +89,11 @@ def test_open_root_is_opt_in_and_keeps_neural_order():
     assert [sum(v) for v in opened["opponent_rank_visits"]] == opened["sample_visits"]
     assert all(not any(v[32:]) for v in opened["opponent_rank_visits"])
 
+    # The open-root audit bypasses the exponents but honors the root cap.
+    expanded = run(cap=1, root_max_actions=64, benchmark_open_root=True)
+    assert expanded["root_actions_visited"] == [64]
+    assert len(expanded["root_finishes"]) == 64
+
     # With uniform values, UCB tries rank 33 as soon as ceil(sqrt(n)) permits it.
     for iterations, width in [(1025, 32), (1026, 33)]:
         result = run(iterations, 64, 0.50, virtual_loss=0.05)
