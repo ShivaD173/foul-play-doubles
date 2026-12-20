@@ -153,6 +153,41 @@ python -m fp.search.neural neural/opening.state \
 
 The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`.
 
+### Virtual loss benchmark
+
+After rebuilding with `make neural`, run a sweep from the Foul Play directory.
+
+```sh
+python -m fp.search.neural neural/opening.state \
+  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-device mps --neural-precision fp32 --neural-threads 4 \
+  --neural-batch-size 512 --neural-our-widening 0.30 --neural-opp-widening 0.30 \
+  --neural-max-actions 16 --neural-cache-size 16384 \
+  --search-time-ms 20000 --seed 0 --vl-sweep 0.01 0.025 0.05 0.1 0.2 1
+```
+
+Each weight gets the same seed, fresh tree and empty inference cache. The model
+loads once. Both tables sort by completed simulations. For a fixed count, use
+`--search-time-ms 0 --iterations 4096`. For a single JSON report, replace
+`--vl-sweep ...` with `--neural-virtual-loss 0.01 --diagnostics`.
+
+| Column | Meaning |
+|---|---|
+| D3+ to D6+ | Completed simulations reaching at least the given depth, including terminal results. |
+| Hit% | Inference cache hits across both move rankings and leaf requests. |
+| Leaves | Neural leaf value requests, including cache hits. Rankings and terminal outcomes are excluded. |
+| Unique, Uniq% | Distinct encoded leaf observations across the whole search and their share of Leaves. The key includes perspective and history, independent of cache eviction. |
+| Dup% | Share of Leaves repeating an observation already requested as a leaf in the same inference batch. A repeat in a later batch reduces Uniq% without necessarily increasing Dup%. |
+| U0 to U6 | Unique leaf observations at each **exact** depth. An observation seen at two depths counts once in each column and once overall. Depth 0 can include forced replacements. |
+| Pairs | Distinct combinations of our joint command and the opponent’s joint reply across completed simulations. Chance outcomes do not add pairs. |
+| H_our, H_opp | Shannon entropy in bits of each side’s root visit shares, before final action sampling. Zero means one action received all visits. Two bits corresponds to four equally visited actions. |
+
+Diagnostics run only when requested. They retain one exact observation key per
+distinct leaf (about 3.6 KiB each with this model) and add timing overhead.
+Compare runs using the same instrumentation. Distinct observations can include
+different damage rolls on the same line. Use Pairs and entropy to check how
+broadly the search explored the root.
+
 ### Final action selection
 
 When Showdown's request leaves only one joint action, the live bot, coach and

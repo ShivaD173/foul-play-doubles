@@ -83,7 +83,16 @@ def test_neural_options_for_live_and_offline_search():
         ]:
             with pytest.raises(SystemExit):
                 parser.parse_args([*base, "--neural-" + option, bad])
+        sweep = ["--vl-sweep", "0", "0.01", "0.2"]
+        if not live:
+            assert parser.parse_args([*base, *sweep]).vl_sweep == [0, 0.01, 0.2]
+            with pytest.raises(SystemExit):
+                parser.parse_args([*custom, *sweep])
+            with pytest.raises(SystemExit):
+                parser.parse_args([*base, "--vl-sweep", "nan"])
         if live:
+            with pytest.raises(SystemExit):
+                parser.parse_args([*base, *sweep])
             assert parser.parse_args([]).neural_samples == 4
             assert parser.parse_args([]).neural_samples_per_bring is None
             with pytest.raises(SystemExit):
@@ -268,6 +277,48 @@ def test_configurable_widening_and_virtual_loss(native):
             run(**invalid)
 
 
+def test_diagnostics_match_exact_leaf_inputs_and_leave_search_unchanged(native):
+    import numpy as np
+
+    leaves = set()
+    requests = duplicates = 0
+
+    def predict(field, ids, features, history, actions, players):
+        nonlocal requests, duplicates
+        n = len(players)
+        arrays = [a.reshape(n, -1) for a in (field, ids, features, history)]
+        rank = set(actions.reshape(-1, 5)[:, 0])
+        batch = set()
+        for i, player in enumerate(players):
+            if i in rank:
+                continue
+            requests += 1
+            key = (player, *(a[i].tobytes() for a in arrays))
+            duplicates += key in batch
+            batch.add(key)
+        leaves.update(batch)
+        return np.zeros(n + len(actions) // 5, dtype=np.float32)
+
+    options = dict(milliseconds=0, iterations=512, batch_size=128, virtual_loss=0.01)
+    r = native.search([OPENING], predict, diagnostics=True, **options)
+    assert r["leaf_requests"] == requests > 0
+    assert r["unique_leaves"] == len(leaves)
+    assert r["same_batch_duplicates"] == duplicates > 0
+    assert r["same_batch_duplicate_pct"] == pytest.approx(100 * duplicates / requests)
+    assert r["unique_leaf_pct"] == pytest.approx(100 * len(leaves) / requests)
+    counts = r["unique_leaves_by_depth"]
+    assert len(counts) == 7 and sum(counts) >= len(leaves)
+    assert all(u <= n for u, n in zip(counts, r["depth_counts"]))
+    assert (
+        requests + sum(wins + losses for wins, losses, _ in r["root_finishes"]) == 512
+    )
+
+    baseline = native.search([OPENING], predict, **options)
+    assert "unique_leaves" not in baseline
+    for key in ("worlds", "depth_counts", "root_finishes", "rows", "batches"):
+        assert r[key] == baseline[key]
+
+
 def test_root_uses_private_opponent_rankings(native):
     import numpy as np
 
@@ -281,7 +332,12 @@ def test_root_uses_private_opponent_rankings(native):
                 scores[len(players) + np.flatnonzero(rows == row)[index]] = 1
         return scores
 
-    result = native.search([OPENING] * 2, predict, milliseconds=0, iterations=2)
+    result = native.search(
+        [OPENING] * 2, predict, milliseconds=0, iterations=2, diagnostics=True
+    )
+    assert result["root_pairs_visited"] == 2
+    assert result["root_entropy_bits"] == 0
+    assert result["opponent_root_entropy_bits"] == 1
     visits, ours, theirs = result["worlds"][0]
     assert visits == ours[0][2] == 2
     assert [n for _, _, n in theirs if n] == [1, 1]
@@ -564,7 +620,11 @@ def test_forced_replacement_keeps_fainted_team_members(native, turn_battle):
         turn=5,
         iterations=16,
         milliseconds=0,
+        diagnostics=True,
     )
+    assert result["leaf_requests"] == result["root_pairs_visited"] == 0
+    assert result["unique_leaf_pct"] == result["same_batch_duplicate_pct"] == 0
+    assert result["root_entropy_bits"] == result["opponent_root_entropy_bits"] == 0
     assert [p.max_hp for p in team] == maxima
     assert team[1].hp == team[2].hp == 0
     assert result["simulations"] == result["rows"] == result["batches"] == 0

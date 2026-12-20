@@ -1,3 +1,4 @@
+mod diagnostics;
 mod observe;
 use poke_engine::{engine, heuristics, instruction, mcts, state};
 #[allow(dead_code)]
@@ -47,7 +48,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None, diagnostics=false))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -66,6 +67,7 @@ fn search<'py>(
     max_actions: usize,
     virtual_loss: f64,
     cancelled: Option<&Bound<'py, PyAny>>,
+    diagnostics: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -138,6 +140,7 @@ fn search<'py>(
     let mut sampler = StdRng::seed_from_u64(seed ^ 0xb377cce5);
     let mut rng = StdRng::seed_from_u64(seed);
     let mut active = Vec::new();
+    let mut stats = diagnostics.then(diagnostics::Diagnostics::default);
     let mut started = 0;
     let mut depths = [0u32; 7];
     // One counter tuple per selectable joint action, independent of tree size.
@@ -187,6 +190,9 @@ fn search<'py>(
                 .advance(&mut rng, &mut batch)
                 .map_err(PyValueError::new_err)?;
             pending.push((walk, req));
+        }
+        if let Some(stats) = &mut stats {
+            stats.record(batches, &batch, &pending);
         }
         let n = batch.players.len();
         let now = Instant::now();
@@ -239,6 +245,9 @@ fn search<'py>(
         finishes.truncate(results[0].1.len());
         result.set_item("root_finishes", finishes)?;
     }
+    if let Some(stats) = stats {
+        stats.report(&result, &worlds)?;
+    }
     result.set_item("worlds", results)?;
     result.set_item(
         "sample_visits",
@@ -284,7 +293,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 7)?;
+    m.add("SEARCH_API_VERSION", 8)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

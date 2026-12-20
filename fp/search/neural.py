@@ -94,6 +94,8 @@ def search(states, model, **budget):
     import fp_neural
     from fp.search.neural_model import Evaluator, InferenceCache
 
+    if budget.get("diagnostics") and getattr(fp_neural, "SEARCH_API_VERSION", 0) < 8:
+        raise RuntimeError("Rebuild with 'make neural' to enable benchmark diagnostics")
     # Plain prediction callbacks do not expose the model's intermediate tensors.
     cache = None
     if isinstance(model, Evaluator):
@@ -297,6 +299,46 @@ def search_samples(battle, *, stop=None):
     return [(root, 1.0, 0)]
 
 
+def _vl_sweep(state, model, losses, budget):
+    print(
+        f"{model.device} {model.precision} | batch {model.batch_size} | seed {budget['seed']}"
+    )
+    rows = []
+    for loss in losses:
+        r = search([state], model, **budget, virtual_loss=loss, diagnostics=True)
+        print(
+            f"VL {loss:g}  {r['simulations']} simulations  {r['elapsed_ms']:.0f} ms",
+            flush=True,
+        )
+        r.pop("worlds")
+        rows.append(r)
+
+    rows.sort(key=lambda r: r["simulations"], reverse=True)
+    print(
+        "\n      VL     Sims  AvgD Max     D3+     D4+     D5+     D6+   Hit%  Unique   Uniq%  Dup%  Pairs  H_our  H_opp"
+    )
+    for r in rows:
+        loss = r["virtual_loss"]
+        depths = r["depth_counts"]
+        deep = "".join(f"{sum(depths[d:]):8d}" for d in range(3, 7))
+        hit = 100 * r["inference_hits"] / max(1, r["rows"])
+        print(
+            f"{loss:8g} {r['simulations']:8d} {r['mean_depth']:5.2f} {r['max_depth']:3d}"
+            f"{deep} {hit:6.1f} {r['unique_leaves']:7d} {r['unique_leaf_pct']:7.1f}"
+            f" {r['same_batch_duplicate_pct']:5.1f} {r['root_pairs_visited']:6d}"
+            f" {r['root_entropy_bits']:6.2f} {r['opponent_root_entropy_bits']:6.2f}"
+        )
+    print("\nUnique leaf observations at each exact depth, ranked by simulations")
+    print(
+        "      VL     Sims   Leaves      U0      U1      U2      U3      U4      U5      U6"
+    )
+    for r in rows:
+        print(
+            f"{r['virtual_loss']:8g} {r['simulations']:8d} {r['leaf_requests']:8d}"
+            + "".join(f"{n:8d}" for n in r["unique_leaves_by_depth"])
+        )
+
+
 def main():
     from fp.search.main import select_move_from_mcts_results
 
@@ -307,6 +349,11 @@ def main():
     parser.add_argument("--iterations", type=int, default=0)
     parser.add_argument("--turn", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Include unique leaf counts, batch duplicates and root coverage in JSON",
+    )
     args = parser.parse_args()
     model = load_model(
         args.neural_checkpoint,
@@ -316,14 +363,18 @@ def main():
         args.neural_batch_size,
         options=NeuralSearchOptions.from_args(args),
     )
-    result = search(
-        [args.state.read_text()],
-        model,
+    state = args.state.read_text()
+    budget = dict(
         milliseconds=args.search_time_ms,
         iterations=args.iterations,
         turn=args.turn,
         seed=args.seed,
     )
+    if args.vl_sweep:
+        return _vl_sweep(state, model, args.vl_sweep, budget)
+    if args.diagnostics:
+        budget["diagnostics"] = True
+    result = search([state], model, **budget)
     (world,) = result.pop("worlds")
     result.update(
         device=model.device, precision=model.precision, batch_size=model.batch_size

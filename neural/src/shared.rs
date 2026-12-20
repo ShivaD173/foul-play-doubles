@@ -315,6 +315,10 @@ impl World {
         )
     }
 
+    pub fn root_key(&self) -> usize {
+        self.root.as_key()
+    }
+
     pub fn visits(&self) -> u32 {
         self.root.times_visited.load(Ordering::Relaxed)
     }
@@ -719,6 +723,15 @@ impl<'a> Walk<'a> {
         }
     }
 
+    pub fn root_pair(&self) -> (usize, usize, usize) {
+        let first = &self.path[0];
+        (self.world.root_key(), first.i, first.j)
+    }
+
+    pub fn depth(&self) -> usize {
+        self.node.depth as usize
+    }
+
     pub fn finish(self, score: f32) -> usize {
         self.node.times_visited.fetch_add(1, Ordering::Relaxed);
         if self.world.shared {
@@ -731,7 +744,7 @@ impl<'a> Walk<'a> {
         for step in self.path.iter().rev() {
             step.backup(score);
         }
-        self.node.depth as usize
+        self.depth()
     }
 }
 

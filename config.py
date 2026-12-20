@@ -165,7 +165,16 @@ def add_neural_options(parser, *, live):
         default=NeuralSearchOptions.max_actions,
         help="Maximum eligible command pairs per side at any node, 1 to 64 (default %(default)s)",
     )
-    parser.add_argument(
+    loss = parser.add_mutually_exclusive_group()
+    if not live:
+        loss.add_argument(
+            "--vl-sweep",
+            nargs="+",
+            type=virtual_loss,
+            metavar="WEIGHT",
+            help="Benchmark these virtual losses with leaf and root diagnostics",
+        )
+    loss.add_argument(
         "--neural-virtual-loss",
         type=virtual_loss,
         metavar="WEIGHT",
