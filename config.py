@@ -86,6 +86,8 @@ class NeuralSearchOptions:
     root_our_widening: Optional[float] = None
     root_opp_widening: Optional[float] = None
     root_max_actions: Optional[int] = None
+    min_actions: int = 1
+    root_min_actions: Optional[int] = None
 
     @classmethod
     def from_args(cls, args):
@@ -159,6 +161,21 @@ def add_neural_options(parser, *, live):
         type=exponent,
         default=NeuralSearchOptions.opp_widening,
         help="Opponent progressive widening exponent, 0 to 1 (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-min-actions",
+        type=int,
+        choices=range(1, 65),
+        metavar="N",
+        default=NeuralSearchOptions.min_actions,
+        help="Minimum eligible pairs per side, subject to the cap and legal moves (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-root-min-actions",
+        type=int,
+        choices=range(1, 65),
+        metavar="N",
+        help="Root minimum per side (defaults to --neural-min-actions)",
     )
     parser.add_argument(
         "--neural-max-actions",

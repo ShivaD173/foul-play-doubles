@@ -256,14 +256,28 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 |---|---:|---|
 | `--neural-our-widening` | 0.30 | Exponent for our shared decision |
 | `--neural-opp-widening` | 0.25 | Exponent for each opponent configuration |
+| `--neural-min-actions` | 1 | Minimum eligible ranked command pairs per side (1–64) |
 | `--neural-max-actions` | 16 | Maximum ranked command pairs per side (1–64) |
 | `--neural-root-our-widening` | Inherit our exponent | Our exponent at the current decision only (0–1) |
 | `--neural-root-opp-widening` | Inherit opponent exponent | Exponent for each opponent configuration at the current decision only (0–1) |
+| `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-root-max-actions` | Inherit action cap | Maximum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-virtual-loss` | 1 | Temporary zero-score visit weight per in-flight walk (0–255, fractions allowed) |
 | `--neural-cache-size` | 16384 | Maximum exact neural observations per decision (positive integer) |
 
-At every node, each side can choose from the first `min(legal_count, max_actions, ceil(max(1, visits) ** exponent))` ranked pairs. Exponents range from 0 to 1. Zero keeps only the top legal action. With the defaults, 13,453 shared visits allow up to 16 of our moves. An opponent configuration with 3,363 visits allows up to eight replies. Tighter limits can miss low-ranked tactical moves.
+At every node, the search starts with the top `min_actions` pairs and widens
+to `ceil(max(1, visits) ** exponent)` when that number is larger. The cap
+and the number of legal pairs always take precedence. Exponents range from
+0 to 1. Zero keeps the width at the minimum. With the defaults, 13,453 shared
+visits allow up to 16 of our moves. An opponent configuration with 3,363 visits
+allows up to eight replies.
+
+Use `--neural-min-actions 3 --neural-root-min-actions 1` to let both sides
+consider three pairs immediately below the root while keeping the root's
+original starting width. The search still selects one pair per side per
+simulation. Eligibility does not guarantee a visit. The
+[minimum action benchmark](benchmarks/action-cap.md#minimum-actions-below-the-root)
+compares throughput and depth at a fixed time budget.
 
 Each root flag overrides just its corresponding setting. For example, to explore
 up to 32 actions per side on the current decision and 16 on subsequent decisions,

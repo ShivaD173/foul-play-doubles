@@ -48,7 +48,13 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None, diagnostics=false, benchmark_open_root=false, root_our_widening=None, root_opp_widening=None, root_max_actions=None))]
+#[pyo3(signature=(
+    states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0,
+    turn=1, seen=None, shared=true, schedule=None, our_widening=0.30,
+    opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
+    diagnostics=false, benchmark_open_root=false, root_our_widening=None,
+    root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None
+))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -72,6 +78,8 @@ fn search<'py>(
     root_our_widening: Option<f64>,
     root_opp_widening: Option<f64>,
     root_max_actions: Option<usize>,
+    min_actions: usize,
+    root_min_actions: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -97,11 +105,13 @@ fn search<'py>(
     let descendants = Widening {
         our_widening,
         opp_widening,
+        min_actions,
         max_actions,
     };
     let root = Widening {
         our_widening: root_our_widening.unwrap_or(our_widening),
         opp_widening: root_opp_widening.unwrap_or(opp_widening),
+        min_actions: root_min_actions.unwrap_or(min_actions),
         max_actions: root_max_actions.unwrap_or(max_actions),
     };
     for limits in [root, descendants] {
@@ -110,6 +120,11 @@ fn search<'py>(
         {
             return Err(PyValueError::new_err(
                 "widening exponents must be between 0 and 1",
+            ));
+        }
+        if !(1..=64).contains(&limits.min_actions) {
+            return Err(PyValueError::new_err(
+                "min_actions must be between 1 and 64",
             ));
         }
         if !(1..=64).contains(&limits.max_actions) {
@@ -328,7 +343,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 10)?;
+    m.add("SEARCH_API_VERSION", 11)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

@@ -81,8 +81,12 @@ def run(position, args, model):
     row.update(
         root_our_widening=result["root_our_widening"] if args.natural else None,
         root_opp_widening=result["root_opp_widening"] if args.natural else None,
+        min_actions=result["min_actions"],
+        root_min_actions=result["root_min_actions"] if args.natural else None,
         root_max_actions=result["root_max_actions"],
         mean_depth=result["mean_depth"],
+        d3plus=sum(result["depth_counts"][3:]),
+        d4plus=sum(result["depth_counts"][4:]),
         elapsed_ms=result["elapsed_ms"],
         tried=result["root_actions_visited"][0],
     )
@@ -143,9 +147,10 @@ def main():
     if not args.natural and (
         args.neural_root_our_widening is not None
         or args.neural_root_opp_widening is not None
+        or args.neural_root_min_actions is not None
     ):
         print(
-            "Opening the entire root prefix. Use --natural to apply root exponents.",
+            "Opening the entire root prefix. Use --natural to apply root exponents and minimum.",
             file=sys.stderr,
         )
     if args.vl_sweep:

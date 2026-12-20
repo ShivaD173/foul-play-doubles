@@ -7,6 +7,63 @@ ties at the cutoff. Both slots together form one action. Rank 1 is the
 first move pair in neural order, before MCTS. Live selection uses 85%.
 This audit stops before the endgame tiebreaker and softmax.
 
+## Minimum actions below the root
+
+The [timed runs](min-actions.csv) compare minimums of 1, 2, 3 and 4
+per side at every decision below the root. The root always starts at
+one action, widens at 0.40 and caps at 32. Children widen at 0.30 and
+cap at 16. With that exponent and enough legal moves, the original
+minimum of one permits two actions at 2 visits, three at 11 and four
+at 39. A higher minimum changes how soon actions can be chosen. Each
+simulation still takes one action per side at each decision.
+
+The sample has three positions each from turns 1, 2, 3 and 4 or later,
+drawn from the earlier 30-position check. Each gets four seconds per
+setting on CPU BF16 with four threads, batch 64, VL 0.05 and four opponent
+draws. All settings use the same per-position seed. After a warmup on
+the first position, the run order cycles through 1/2/4/3, 2/3/1/4,
+3/4/2/1 and 4/1/3/2. Wall time includes the search call and result
+conversion, excluding model loading. Depth counts completed turns.
+
+| Minimum | Mean wall time | Simulations/s change | Mean depth | Change in simulations reaching depth 3+ | Visit leader changed |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4,003 ms | Baseline | 1.640 | Baseline | — |
+| 2 | 3,998 ms | +0.7% | 1.644 | +0.8% | 0/12 |
+| 3 | 3,995 ms | +5.6% | 1.596 | −40.3% | 4/12 |
+| 4 | 3,991 ms | +9.0% | 1.561 | −51.2% | 4/12 |
+
+Each percentage is the median of the 12 per-position changes relative
+to minimum 1. This gives the fast endgame as much weight as any opening.
+Mean depth also weights each position equally. At minimum 3 or 4 the
+search often completed more simulations while reaching fewer third turns.
+One timed run per position and setting cannot establish small speed
+differences or tell us whether a changed move was better.
+
+As a cross-check, `g05-p1-t1`, `g01-p2-t2`, `g02-p1-t3` and `g07-p2-t4`
+were replayed at exactly 1,024 simulations each. Minimums 1 and 2 produced
+identical root visit counts and depth histograms on all four. A new child
+often receives a leaf evaluation before move selection. On the next visit
+the selector counts the current traversal too, so two actions can already
+be eligible with the original settings. Minimum 3 changed the visit counts
+in all four replays and the leader in one.
+
+To repeat a setting, change the minimum and the output filename together.
+The benchmark script runs one setting at a time.
+
+```sh
+python scripts/benchmark_action_cap.py --natural \
+  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-device cpu --neural-precision bf16 --neural-threads 4 \
+  --neural-batch-size 64 --neural-virtual-loss 0.05 \
+  --neural-our-widening 0.30 --neural-opp-widening 0.30 \
+  --neural-root-our-widening 0.40 --neural-root-opp-widening 0.40 \
+  --neural-root-min-actions 1 --neural-root-max-actions 32 \
+  --neural-min-actions 2 --neural-max-actions 16 \
+  --seed 515 --search-time-ms 4000 --output min2.csv \
+  --only g05-p1-t1 g09-p1-t1 g17-p2-t1 g01-p2-t2 g13-p2-t2 g22-p1-t2 \
+    g02-p1-t3 g08-p1-t3 g27-p2-t3 g07-p2-t4 g12-p2-t5 g25-p1-t10
+```
+
 ## Widening only at the root
 
 The [paired root comparison](action-cap-root.csv) uses all five positions

@@ -81,12 +81,22 @@ def test_neural_options_for_live_and_offline_search():
         assert NeuralSearchOptions.from_args(
             parser.parse_args(root)
         ) == NeuralSearchOptions(0.40, 0.35, 8, 0.2, 2048, 0.0, 0.5, 64)
+        floors = NeuralSearchOptions.from_args(
+            parser.parse_args(
+                [*root, "--neural-min-actions", "3", "--neural-root-min-actions", "1"]
+            )
+        )
+        assert (floors.min_actions, floors.root_min_actions) == (3, 1)
         for option, bad in [
             ("our-widening", "nan"),
             ("opp-widening", "1.1"),
             ("our-widening", "-0.1"),
             ("max-actions", "0"),
             ("max-actions", "65"),
+            ("min-actions", "0"),
+            ("min-actions", "65"),
+            ("root-min-actions", "0"),
+            ("root-min-actions", "65"),
             ("root-our-widening", "nan"),
             ("root-opp-widening", "1.1"),
             ("root-max-actions", "0"),
@@ -283,6 +293,14 @@ def test_configurable_widening_and_virtual_loss(native):
     )
     assert run(max_actions=1, root_max_actions=6, root_opp_widening=0)[0] == (6, 1)
     assert run(root_max_actions=3, root_our_widening=0)[0] == (1, 3)
+    assert run(min_actions=1, root_min_actions=1)[1] == default
+    fixed = dict(our_widening=0, opp_widening=0, min_actions=3)
+    assert run(**fixed)[0] == (3, 3)
+    assert run(**fixed, root_max_actions=2)[0] == (2, 2)
+    assert run(**fixed, root_min_actions=4)[0] == (4, 4)
+    wider_children = run(**fixed, root_min_actions=1)
+    assert wider_children[0] == (1, 1)
+    assert wider_children[1][1] != run(our_widening=0, opp_widening=0)[1][1]
     # A fixed root must still allow deeper nodes to use their own settings.
     narrow = run(root_max_actions=1, max_actions=1)
     wide = run(root_max_actions=1, max_actions=16)
@@ -297,6 +315,10 @@ def test_configurable_widening_and_virtual_loss(native):
         dict(our_widening=float("nan")),
         dict(opp_widening=1.1),
         dict(max_actions=0),
+        dict(min_actions=0),
+        dict(min_actions=65),
+        dict(root_min_actions=0),
+        dict(root_min_actions=65),
         dict(root_our_widening=float("nan")),
         dict(root_opp_widening=-0.1),
         dict(root_max_actions=0),
@@ -896,6 +918,8 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
             milliseconds=0,
             iterations=64,
             root_max_actions=32,
+            min_actions=3,
+            root_min_actions=1,
             root_our_widening=0,
             opp_widening=0.4,
         )
@@ -903,6 +927,8 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert report["cache_size"] == 16384
         assert report["max_actions"] == 16
         assert report["root_max_actions"] == 32
+        assert report["min_actions"] == 3
+        assert report["root_min_actions"] == 1
         assert report["root_our_widening"] == 0
         assert report["root_opp_widening"] == 0.4
         assert report["root_actions_visited"] == [1]

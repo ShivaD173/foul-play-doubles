@@ -94,7 +94,8 @@ def search(states, model, **budget):
     import fp_neural
     from fp.search.neural_model import Evaluator, InferenceCache
 
-    if budget.get("diagnostics") and getattr(fp_neural, "SEARCH_API_VERSION", 0) < 8:
+    api_version = getattr(fp_neural, "SEARCH_API_VERSION", 0)
+    if budget.get("diagnostics") and api_version < 8:
         raise RuntimeError("Rebuild with 'make neural' to enable benchmark diagnostics")
     # Plain prediction callbacks do not expose the model's intermediate tensors.
     cache = None
@@ -108,9 +109,11 @@ def search(states, model, **budget):
             {k: v for k, v in settings.items() if k != "cache_size" and v is not None}
         )
         budget.setdefault("batch_size", model.batch_size)
-    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 10 and any(
-        key.startswith("root_") for key in budget
-    ):
+    if api_version < 11:
+        # Older builds already have a fixed minimum of one.
+        if budget.pop("min_actions", 1) != 1 or budget.pop("root_min_actions", 1) != 1:
+            raise RuntimeError("Rebuild with 'make neural' to set minimum actions")
+    if api_version < 10 and any(key.startswith("root_") for key in budget):
         raise RuntimeError(
             "Rebuild with 'make neural' to enable root widening overrides"
         )
@@ -118,7 +121,7 @@ def search(states, model, **budget):
     result["inference_hits"] = cache.hits if cache is not None else 0
     if cache is not None:
         # Report the effective root settings, including per-search overrides.
-        for key in ("our_widening", "opp_widening", "max_actions"):
+        for key in ("our_widening", "opp_widening", "min_actions", "max_actions"):
             if settings["root_" + key] is None:
                 settings["root_" + key] = settings[key]
         result.update(

@@ -17,6 +17,7 @@ use std::rc::Rc;
 pub struct Widening {
     pub our_widening: f64,
     pub opp_widening: f64,
+    pub min_actions: usize,
     pub max_actions: usize,
 }
 
@@ -31,7 +32,7 @@ pub struct SearchPolicy {
 impl Widening {
     fn width(&self, visits: u32, legal: usize, exponent: f64) -> usize {
         let k = (visits.max(1) as f64).powf(exponent).ceil() as usize;
-        k.min(self.max_actions).min(legal)
+        k.max(self.min_actions).min(self.max_actions).min(legal)
     }
 }
 
@@ -774,6 +775,7 @@ mod tests {
         let widening = Widening {
             our_widening: 0.5,
             opp_widening: 0.5,
+            min_actions: 1,
             max_actions: MAX_WIDEN,
         };
         World::new(
@@ -814,12 +816,27 @@ mod tests {
         let policy = Widening {
             our_widening: 0.3,
             opp_widening: 0.25,
+            min_actions: 1,
             max_actions: 16,
         };
         assert_eq!(policy.width(0, 60, policy.our_widening), 1);
         assert_eq!(policy.width(13453, 60, policy.our_widening), 16);
         assert_eq!(policy.width(3363, 60, policy.opp_widening), 8);
         assert_eq!(policy.width(13453, 3, policy.our_widening), 3);
+        let wider = Widening {
+            min_actions: 3,
+            ..policy
+        };
+        assert_eq!(wider.width(0, 60, 0.30), 3);
+        assert_eq!(wider.width(1, 1, 0.30), 1);
+        assert_eq!(wider.width(38, 60, 0.30), 3);
+        assert_eq!(wider.width(39, 60, 0.30), 4);
+        assert_eq!(wider.width(100, 60, 0.0), 3);
+        let capped = Widening {
+            max_actions: 2,
+            ..wider
+        };
+        assert_eq!(capped.width(0, 60, 0.30), 2);
     }
 
     #[test]
