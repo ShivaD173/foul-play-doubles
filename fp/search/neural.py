@@ -50,7 +50,7 @@ def check_neural_extensions():
     # Both the 75k and 87k releases use observation version 6. Only the
     # latter includes Special Order, and the two extensions build separately.
     if (
-        getattr(fp_neural, "SEARCH_API_VERSION", 0) < 11
+        getattr(fp_neural, "SEARCH_API_VERSION", 0) < 13
         or getattr(fp_neural, "ABILITY_VOCAB", None) != ve.ABILITY_VOCAB
         or ve.ABILITY_VOCAB < 320
         or fp_neural.OBS_VERSION != ve.OBS_VERSION

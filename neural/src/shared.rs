@@ -26,6 +26,7 @@ pub struct SearchPolicy {
     pub root: Widening,
     pub descendants: Widening,
     pub virtual_loss: f32,
+    pub root_opp_exploration: f64,
 }
 
 impl Widening {
@@ -51,6 +52,26 @@ impl PendingArms {
 
     fn release(&self, i: usize) {
         self.0.borrow_mut()[i] -= 1;
+    }
+
+    // Split the quota evenly, giving any remainder to the highest-ranked
+    // replies. A pending walk fills one slot regardless of virtual loss.
+    fn underexplored(&self, arms: &[MoveNode], quota: u32) -> Option<usize> {
+        let pending = self.0.borrow();
+        let width = arms.len() as u32;
+        let mut lowest = quota;
+        let mut choice = None;
+        for (i, arm) in arms.iter().enumerate() {
+            let visits = arm.visits.load(Ordering::Relaxed)
+                + u32::from(pending.get(i).copied().unwrap_or(0));
+            // Index of this reply's next slot in round-robin order.
+            let slot = visits * width + i as u32;
+            if slot < lowest {
+                lowest = slot;
+                choice = Some(i);
+            }
+        }
+        choice
     }
 
     // Same smoothed UCB and tie order as Node::maximize_ucb_for_side.
@@ -657,10 +678,17 @@ impl<'a> Walk<'a> {
                           visits: u32,
                           exponent: f64,
                           pending: u32,
-                          counts: &PendingArms| {
+                          counts: &PendingArms,
+                          exploration: f64| {
                 let k = widening.width(visits, arms.len(), exponent);
                 if k <= 1 {
                     return 0;
+                }
+                if exploration > 0.0 {
+                    let quota = (exploration * f64::from(visits + 1)) as u32;
+                    if let Some(i) = counts.underexplored(&arms[..k], quota) {
+                        return i;
+                    }
                 }
                 if pending == 0 || policy.virtual_loss == 0.0 {
                     // Use the upstream root selector on our ranked prefix to
@@ -672,13 +700,25 @@ impl<'a> Walk<'a> {
                     counts.select(&arms[..k], visits.max(1), policy.virtual_loss)
                 }
             };
-            let i = select(ours, our_n, widening.our_widening, our_pending, our_counts);
+            let i = select(
+                ours,
+                our_n,
+                widening.our_widening,
+                our_pending,
+                our_counts,
+                0.0,
+            );
             let j = select(
                 &opts.s2,
                 private_n,
                 widening.opp_widening,
                 binding.pending.get(),
                 &binding.theirs,
+                if node.root {
+                    policy.root_opp_exploration
+                } else {
+                    0.0
+                },
             );
             let children = &self.world.children;
             let existing = children.get(&(node.as_key(), i, j)).map(|b| b.sample(rng));
@@ -779,6 +819,7 @@ mod tests {
                 root: widening,
                 descendants: widening,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
+                root_opp_exploration: 0.0,
             },
         )
         .unwrap()
@@ -835,6 +876,27 @@ mod tests {
         };
         assert_eq!(wide_root.width(1024, 64, 0.50), 32);
         assert_eq!(wide_root.width(1025, 64, 0.50), 33);
+    }
+
+    #[test]
+    fn opponent_quota_credits_ucb_visits_and_tracks_widening() {
+        let world = fixture();
+        let arms = &world.root.options.get().unwrap().s2[..3];
+        let pending = PendingArms::default();
+        for _ in 0..12 {
+            arms[0].add_result(1.0);
+        }
+        arms[1].add_result(0.0);
+        assert_eq!(pending.underexplored(&arms[..2], 3), None);
+        assert_eq!(pending.underexplored(&arms[..2], 4), Some(1));
+        // A newly eligible move catches up before splitting the remainder.
+        assert_eq!(pending.underexplored(arms, 5), Some(2));
+        pending.reserve(2);
+        assert_eq!(pending.underexplored(arms, 5), Some(1));
+        pending.reserve(1);
+        assert_eq!(pending.underexplored(arms, 5), None);
+        pending.release(2);
+        assert_eq!(pending.underexplored(arms, 5), Some(2));
     }
 
     #[test]

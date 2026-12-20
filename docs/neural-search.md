@@ -265,6 +265,7 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-max-actions` | 16 | Maximum ranked command pairs per side (1–64) |
 | `--neural-root-our-widening` | Inherit our exponent | Our exponent at the current decision only (0–1) |
 | `--neural-root-opp-widening` | Inherit opponent exponent | Exponent for each opponent configuration at the current decision only (0–1) |
+| `--neural-root-opp-exploration` | 0 (off) | Fraction of root visits shared evenly across eligible opponent replies in each sampled team (0–1) |
 | `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-root-max-actions` | Inherit action cap | Maximum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-virtual-loss` | 1 | Temporary zero-score visit weight per in-flight walk (0–255, fractions allowed) |
@@ -295,6 +296,15 @@ append these flags to the neural search command.
 The root is the first decision in a post-preview neural search. All children,
 including replacement decisions on the same turn, use the regular settings.
 Team preview and standard Foul Play search are unaffected.
+
+With `--neural-root-opp-exploration 0.10`, a team with 10,000 root visits and
+four eligible replies targets at least 250 visits per reply. Normal UCB visits
+count toward this target. The search picks the least visited reply when one
+falls short, then resumes UCB once the targets are met. Each in-flight walk
+counts once, even with fractional or zero virtual loss. Newly eligible replies
+may still be catching up when the search ends. The target applies to each
+opponent reply across all our actions, so individual matchups can still be
+rare. This uses existing visit counters and requires no extra model pass.
 
 With `--neural-virtual-loss 0.2`, five pending simulations through the same action count as one temporary zero-score visit for both the UCB average and exploration bonus. This applies independently to each side. For moves with no completed visits, the first-play estimate tapers to zero as the move's pending weight reaches one. If no sibling has completed a visit, the initial 0.5 estimate also tapers to zero over the first unit of total pending weight.
 

@@ -112,6 +112,16 @@ def test_neural_options_for_live_and_offline_search():
         assert NeuralSearchOptions.from_args(
             parser.parse_args(root)
         ) == NeuralSearchOptions(0.40, 0.35, 8, 0.2, 2048, 0.0, 0.5, 64)
+        assert (
+            NeuralSearchOptions.from_args(parser.parse_args(root)).root_opp_exploration
+            == 0.0
+        )
+        assert (
+            NeuralSearchOptions.from_args(
+                parser.parse_args([*root, "--neural-root-opp-exploration", "0.1"])
+            ).root_opp_exploration
+            == 0.1
+        )
         floors = NeuralSearchOptions.from_args(
             parser.parse_args(
                 [*root, "--neural-min-actions", "3", "--neural-root-min-actions", "1"]
@@ -130,6 +140,9 @@ def test_neural_options_for_live_and_offline_search():
             ("root-min-actions", "65"),
             ("root-our-widening", "nan"),
             ("root-opp-widening", "1.1"),
+            ("root-opp-exploration", "-0.1"),
+            ("root-opp-exploration", "1.1"),
+            ("root-opp-exploration", "nan"),
             ("root-max-actions", "0"),
             ("root-max-actions", "65"),
             ("virtual-loss", "-0.01"),
@@ -304,6 +317,8 @@ def test_configurable_widening_and_virtual_loss(native):
         return counts, (result["worlds"], result["depth_counts"])
 
     counts, default = run()
+    assert default == run(root_opp_exploration=0)[1]
+    assert run(root_max_actions=1, root_opp_exploration=1) == run(root_max_actions=1)
     assert 1 < counts[0] <= 7 and 1 < counts[1] <= 5
     assert (
         default
@@ -352,6 +367,9 @@ def test_configurable_widening_and_virtual_loss(native):
         dict(root_min_actions=65),
         dict(root_our_widening=float("nan")),
         dict(root_opp_widening=-0.1),
+        dict(root_opp_exploration=-0.1),
+        dict(root_opp_exploration=1.01),
+        dict(root_opp_exploration=float("nan")),
         dict(root_max_actions=0),
         dict(root_max_actions=65),
         dict(virtual_loss=-0.01),
@@ -361,6 +379,40 @@ def test_configurable_widening_and_virtual_loss(native):
     ):
         with pytest.raises(ValueError):
             run(**invalid)
+
+
+@pytest.mark.parametrize(
+    ("fraction", "expected"),
+    [(0, [400]), (0.1, [9, 9, 11, 371]), (1, [100] * 4)],
+)
+def test_root_opponent_quota_counts_inflight_visits_per_sample(
+    native, fraction, expected
+):
+    import numpy as np
+
+    def predict(*args):
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    # With no virtual loss and a single batch, all UCB ties favor rank 1.
+    # At 10%, the teams split 30 and 10 quota visits over four replies.
+    # Their second replies get 8 + 3, whereas a global quota would give 10.
+    result = native.search(
+        [OPENING, OPENING],
+        predict,
+        schedule=[0, 0, 0, 1],
+        iterations=400,
+        milliseconds=0,
+        batch_size=512,
+        virtual_loss=0,
+        root_min_actions=4,
+        root_max_actions=4,
+        root_opp_exploration=fraction,
+    )
+    visits, ours, theirs = result["worlds"][0]
+    assert visits == 400
+    assert result["sample_visits"] == [300, 100]
+    assert sum(a[2] > 0 for a in ours) == 1
+    assert sorted(a[2] for a in theirs if a[2]) == expected
 
 
 def test_diagnostics_match_exact_leaf_inputs_and_leave_search_unchanged(native):
@@ -775,7 +827,7 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
     monkeypatch.setattr(FoulPlayConfig, "neural_device", device)
     monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
     monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
-    settings = NeuralSearchOptions(0.35, 0.30, 8, 2, 256)
+    settings = NeuralSearchOptions(0.35, 0.30, 8, 2, 256, root_opp_exploration=0.10)
     monkeypatch.setattr(FoulPlayConfig, "neural_search_options", settings)
     monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
     monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 250, raising=False)
@@ -954,6 +1006,7 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
             min_actions=3,
             root_min_actions=1,
             root_our_widening=0,
+            root_opp_exploration=0.10,
             opp_widening=0.4,
         )
         assert report["simulations"] == 64
@@ -964,6 +1017,7 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert report["root_min_actions"] == 1
         assert report["root_our_widening"] == 0
         assert report["root_opp_widening"] == 0.4
+        assert report["root_opp_exploration"] == 0.10
         assert report["root_actions_visited"] == [1]
         assert set(moves_seen) == {device}
         assert {d for d, _ in batches_seen} == {device}

@@ -88,6 +88,7 @@ class NeuralSearchOptions:
     root_max_actions: Optional[int] = None
     min_actions: int = 1
     root_min_actions: Optional[int] = None
+    root_opp_exploration: float = 0.0
 
     @classmethod
     def from_args(cls, args):
@@ -95,10 +96,10 @@ class NeuralSearchOptions:
 
 
 def add_neural_options(parser, *, live):
-    def exponent(value):
+    def unit_interval(value):
         value = float(value)
         if not 0 <= value <= 1:
-            raise argparse.ArgumentTypeError("expected an exponent between 0 and 1")
+            raise argparse.ArgumentTypeError("expected a number between 0 and 1")
         return value
 
     def virtual_loss(value):
@@ -152,13 +153,13 @@ def add_neural_options(parser, *, live):
     parser.add_argument("--neural-threads", type=int, default=4)
     parser.add_argument(
         "--neural-our-widening",
-        type=exponent,
+        type=unit_interval,
         default=NeuralSearchOptions.our_widening,
         help="Our progressive widening exponent, 0 to 1 (default %(default)s)",
     )
     parser.add_argument(
         "--neural-opp-widening",
-        type=exponent,
+        type=unit_interval,
         default=NeuralSearchOptions.opp_widening,
         help="Opponent progressive widening exponent, 0 to 1 (default %(default)s)",
     )
@@ -187,13 +188,19 @@ def add_neural_options(parser, *, live):
     )
     parser.add_argument(
         "--neural-root-our-widening",
-        type=exponent,
+        type=unit_interval,
         help="Our root exponent, 0 to 1 (defaults to --neural-our-widening)",
     )
     parser.add_argument(
         "--neural-root-opp-widening",
-        type=exponent,
+        type=unit_interval,
         help="Opponent root exponent, 0 to 1 (defaults to --neural-opp-widening)",
+    )
+    parser.add_argument(
+        "--neural-root-opp-exploration",
+        type=unit_interval,
+        default=NeuralSearchOptions.root_opp_exploration,
+        help="Fraction of root visits reserved evenly for eligible opponent replies, 0 to 1 (default %(default)s)",
     )
     parser.add_argument(
         "--neural-root-max-actions",

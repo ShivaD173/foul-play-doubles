@@ -53,7 +53,8 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
     turn=1, seen=None, schedule=None, our_widening=0.30,
     opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
     diagnostics=false, root_our_widening=None,
-    root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None
+    root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None,
+    root_opp_exploration=0.0
 ))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
@@ -78,6 +79,7 @@ fn search<'py>(
     root_max_actions: Option<usize>,
     min_actions: usize,
     root_min_actions: Option<usize>,
+    root_opp_exploration: f64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -134,7 +136,13 @@ fn search<'py>(
             "virtual_loss must be between 0 and 255",
         ));
     }
+    if !(0.0..=1.0).contains(&root_opp_exploration) {
+        return Err(PyValueError::new_err(
+            "root_opp_exploration must be between 0 and 1",
+        ));
+    }
     let policy = SearchPolicy {
+        root_opp_exploration,
         root,
         descendants,
         virtual_loss: virtual_loss as f32,
@@ -315,7 +323,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 12)?;
+    m.add("SEARCH_API_VERSION", 13)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add("ABILITY_VOCAB", engine_obs::ABILITY_VOCAB)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
