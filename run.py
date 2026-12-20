@@ -96,6 +96,15 @@ async def run_foul_play():
     if FoulPlayConfig.avatar is not None:
         await ps_websocket_client.avatar(FoulPlayConfig.avatar)
 
+    # Showdown stores this on the logged-in user and reads it when queuing.
+    if (
+        FoulPlayConfig.bot_mode == BotModes.search_ladder
+        and FoulPlayConfig.allow_ladder_bots is not None
+    ):
+        command = "/allowbots" if FoulPlayConfig.allow_ladder_bots else "/blockbots"
+        await ps_websocket_client.send_message("", [command])
+        logger.info("Requested Showdown ladder preference %s", command)
+
     team_iterator = (
         None
         if FoulPlayConfig.team_list is None

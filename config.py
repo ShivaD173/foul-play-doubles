@@ -186,6 +186,7 @@ class _FoulPlayConfig:
     password: str
     avatar: str
     bot_mode: BotModes
+    allow_ladder_bots: Optional[bool] = None
     coach: bool = False
     battle_room: Optional[str] = None
     pokemon_format: str = ""
@@ -225,6 +226,20 @@ class _FoulPlayConfig:
         )
         parser.add_argument("--ps-avatar", default=None)
         parser.add_argument("--bot-mode", choices=[e.name for e in BotModes])
+        ladder_bots = parser.add_mutually_exclusive_group()
+        ladder_bots.add_argument(
+            "--block-bots",
+            dest="allow_ladder_bots",
+            action="store_false",
+            help="Ask Showdown to avoid bot opponents on the ladder (/blockbots).",
+        )
+        ladder_bots.add_argument(
+            "--allow-bots",
+            dest="allow_ladder_bots",
+            action="store_true",
+            help="Opt in to bot opponents on the ladder (/allowbots).",
+        )
+        parser.set_defaults(allow_ladder_bots=None)
         parser.add_argument(
             "--attach",
             action="store_true",
@@ -352,6 +367,7 @@ class _FoulPlayConfig:
         self.password = args.ps_password
         self.avatar = args.ps_avatar
         self.bot_mode = BotModes[args.bot_mode]
+        self.allow_ladder_bots = args.allow_ladder_bots
         self.coach = args.coach
         self.battle_room = args.battle_room
         self.pokemon_format = args.pokemon_format

@@ -15,6 +15,17 @@ and the engine rebuild command for the MCTS optimizations.
 To compare neural and standard MCTS in full games, run the
 [local Showdown battle benchmark](docs/neural-search.md#head-to-head-battles).
 
+## Ladder opponents
+
+With `--bot-mode search_ladder`, add `--block-bots` to request Showdown's
+bot filter or `--allow-bots` to opt in to bot opponents. Omit both to leave
+the current Showdown setting unchanged. Foul Play sends the preference once
+before the first search, including when using `--coach`. It skips this step
+for challenges and `--attach`.
+
+Showdown applies the filter to accounts it recognizes as bots. Two accounts
+marked as bots can still be paired with each other.
+
 ## Coach mode
 
 ### Join a battle already in progress
