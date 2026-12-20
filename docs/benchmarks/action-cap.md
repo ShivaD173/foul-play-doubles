@@ -7,6 +7,9 @@ ties at the cutoff. Both slots together form one action. Rank 1 is the
 first move pair in neural order, before MCTS. Live selection uses 85%.
 This audit stops before the endgame tiebreaker and softmax.
 
+The [75k and 87k checkpoint comparison](checkpoints.md) revisits these
+positions with both models and includes paired M-D battles.
+
 ## Minimum actions below the root
 
 The [timed runs](min-actions.csv) compare minimums of 1, 2, 3 and 4
