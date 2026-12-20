@@ -56,6 +56,11 @@ class BattleInbox:
     def __init__(self, client):
         self.receive = client.receive_message
         self.pending = deque()
+        self.before_choice = None
+        self.send_choice = client.send_message
+        if getattr(client, "random_delay", False):
+            self.before_choice = client.wait_before_command
+            self.send_choice = client.send_now
 
     async def next_message(self):
         if self.pending:
@@ -73,8 +78,16 @@ class BattleInbox:
         # Closing the writer wakes poll() even in the dedicated MPS process.
         # The search thread retains the reader until the worker has returned.
         reader, writer = Pipe(duplex=False)
+
+        async def compute():
+            result = await asyncio.to_thread(search, battle, stop=reader)
+            # Keep watching for manual choices until the command is ready to send.
+            if self.before_choice:
+                await self.before_choice()
+            return result
+
         watch = asyncio.create_task(self._watch(battle.battle_tag, battle.rqid))
-        work = asyncio.create_task(asyncio.to_thread(search, battle, stop=reader))
+        work = asyncio.create_task(compute())
         try:
             await asyncio.wait((watch, work), return_when=asyncio.FIRST_COMPLETED)
             if watch.done():

@@ -188,6 +188,7 @@ class _FoulPlayConfig:
     bot_mode: BotModes
     allow_ladder_bots: Optional[bool] = None
     allow_spectators: bool = False
+    random_delay: bool = False
     coach: bool = False
     battle_room: Optional[str] = None
     pokemon_format: str = ""
@@ -245,6 +246,11 @@ class _FoulPlayConfig:
             "--allow-spectators",
             action="store_true",
             help="Request public listing for new ladder battles and challenges (hidden by default).",
+        )
+        parser.add_argument(
+            "--random-delay",
+            action="store_true",
+            help="Wait a random 0.5–2 seconds before each Showdown command, in addition to search time.",
         )
         parser.add_argument(
             "--attach",
@@ -375,6 +381,7 @@ class _FoulPlayConfig:
         self.bot_mode = BotModes[args.bot_mode]
         self.allow_ladder_bots = args.allow_ladder_bots
         self.allow_spectators = args.allow_spectators
+        self.random_delay = args.random_delay
         self.coach = args.coach
         self.battle_room = args.battle_room
         self.pokemon_format = args.pokemon_format

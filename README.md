@@ -36,6 +36,16 @@ By default, Foul Play sends `/hidenext` to hide the battle from public lists.
 People with the link can still spectate unless access is restricted.
 `--attach` leaves the existing battle’s visibility unchanged.
 
+## Command timing
+
+Add `--random-delay` to wait 0.5–2 seconds before each outgoing Showdown
+command, including login, matchmaking, team preview and moves. Each command
+gets a fresh delay. The default adds no wait. Leave room on the battle clock
+because the delay comes **after** `--search-time-ms`. A manual choice during
+that wait still cancels the pending search result.
+
+This flag does not change Showdown's bot designation or matchmaking rules.
+
 ## Coach mode
 
 ### Join a battle already in progress

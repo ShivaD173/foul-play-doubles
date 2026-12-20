@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from config import FoulPlayConfig, SaveReplay
-from fp import run_battle
+from fp import run_battle, websocket_client
 from fp.live_decision import BattleInbox, supersedes
 from tests.test_own_team_knowledge import live_battle, request
 
@@ -121,3 +121,45 @@ def test_preview_already_sent_is_not_submitted_again(monkeypatch):
     monkeypatch.setattr(run_battle, "search_team_preview", lambda b, stop: stop.poll(1))
     asyncio.run(run_battle.handle_team_preview(battle, client, BattleInbox(client)))
     client.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_preview_command_delay_keeps_watching_for_manual_choice(monkeypatch, manual):
+    battle = live_battle()
+    battle.rqid = 1
+    for slot in (battle.user.slot_a, battle.user.slot_b):
+        battle.user.reserve.insert(0, slot.active)
+        slot.active = None
+    client = websocket_client.PSWebsocketClient()
+    client.random_delay = True
+    client.websocket = AsyncMock()
+    messages = asyncio.Queue()
+    client.websocket.recv.side_effect = messages.get
+    inbox = BattleInbox(client)
+    sent = ">battle-test\n|sentchoice|team 1245"
+
+    async def wait(seconds):
+        assert 0.5 <= seconds <= 2.0
+        client.websocket.send.assert_not_awaited()
+        if manual:
+            messages.put_nowait(sent)
+            await asyncio.Event().wait()  # Cancelled by the watcher.
+
+    sleep = AsyncMock(side_effect=wait)
+    monkeypatch.setattr(websocket_client, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(FoulPlayConfig, "coach", False)
+    monkeypatch.setattr(
+        run_battle,
+        "search_team_preview",
+        lambda b, stop: ("arcanine,raichu", "garchomp,dragonite"),
+    )
+    monkeypatch.setattr(run_battle, "select_move_from_mcts_results", lambda pair: pair)
+    asyncio.run(
+        asyncio.wait_for(run_battle.handle_team_preview(battle, client, inbox), 2)
+    )
+    sleep.assert_awaited_once()
+    if manual:
+        client.websocket.send.assert_not_awaited()
+        assert list(inbox.pending) == [sent]
+    else:
+        client.websocket.send.assert_awaited_once_with("battle-test|/team 3426|1")

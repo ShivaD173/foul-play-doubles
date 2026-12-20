@@ -78,6 +78,7 @@ async def run_foul_play():
     ps_websocket_client = await PSWebsocketClient.create(
         FoulPlayConfig.username, FoulPlayConfig.password, FoulPlayConfig.websocket_uri
     )
+    ps_websocket_client.random_delay = FoulPlayConfig.random_delay
     if FoulPlayConfig.bot_mode == BotModes.attach:
         from fp.attach import attach
 

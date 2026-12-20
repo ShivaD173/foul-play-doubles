@@ -1,12 +1,13 @@
 import asyncio
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 import run
 from config import _FoulPlayConfig
+from fp import websocket_client
 from fp.websocket_client import PSWebsocketClient
 
 
@@ -35,6 +36,7 @@ def arguments(mode, *flags):
         ("search_ladder", [], []),
         ("search_ladder", ["--block-bots"], ["|/blockbots"]),
         ("search_ladder", ["--allow-bots"], ["|/allowbots"]),
+        ("search_ladder", ["--random-delay", "--block-bots"], ["|/blockbots"]),
         ("search_ladder", ["--coach", "--block-bots"], ["|/blockbots"]),
         ("accept_challenge", [], []),
         ("challenge_user", ["--user-to-challenge", "Other", "--block-bots"], []),
@@ -67,6 +69,10 @@ def test_matchmaking_preferences(monkeypatch, mode, flags, preference, public):
         ]
     ) * 2
     client.login = AsyncMock()
+    sleep = AsyncMock()
+    draw = Mock(side_effect=lambda low, high: low if sleep.await_count % 2 else high)
+    monkeypatch.setattr(websocket_client, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(websocket_client._delay_rng, "uniform", draw)
     monkeypatch.setattr(PSWebsocketClient, "create", AsyncMock(return_value=client))
     asyncio.run(run.run_foul_play())
 
@@ -77,6 +83,9 @@ def test_matchmaking_preferences(monkeypatch, mode, flags, preference, public):
     }[mode]
     visibility = "|/hidenext off" if public else "|/hidenext"
     commands = [call.args[0] for call in client.websocket.send.await_args_list]
+    waits = len(commands) if "--random-delay" in flags else 0
+    assert draw.call_args_list == [call(0.5, 2.0)] * waits
+    assert sleep.await_args_list == [call(0.5 if i % 2 else 2.0) for i in range(waits)]
     assert [cmd for cmd in commands if not cmd.startswith(("|/utm ", "|/leave "))] == (
         preference + [visibility, queue] * 2
     )

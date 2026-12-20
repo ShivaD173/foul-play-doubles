@@ -140,7 +140,8 @@ async def handle_team_preview(battle, ps_websocket_client, inbox=None):
             battle.rqid,
         )
     ]
-    await ps_websocket_client.send_message(battle.battle_tag, message)
+    send = inbox.send_choice if inbox else ps_websocket_client.send_message
+    await send(battle.battle_tag, message)
 
 
 async def get_battle_tag_and_opponent(ps_websocket_client: PSWebsocketClient):
@@ -345,4 +346,4 @@ async def pokemon_battle(
                     continue
                 best_move_a, best_move_b = choice
                 best_move = [f"/choose {best_move_a},{best_move_b}", str(battle.rqid)]
-                await ps_websocket_client.send_message(battle.battle_tag, best_move)
+                await inbox.send_choice(battle.battle_tag, best_move)

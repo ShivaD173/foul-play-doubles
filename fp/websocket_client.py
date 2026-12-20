@@ -2,12 +2,14 @@ import asyncio
 import websockets
 import requests
 import json
+from random import SystemRandom
 import time
 
 import logging
 from config import TRACE
 
 logger = logging.getLogger(__name__)
+_delay_rng = SystemRandom()
 
 
 class LoginError(Exception):
@@ -27,6 +29,7 @@ class PSWebsocketClient:
     last_message = None
     last_challenge_time = 0
     allow_spectators = False
+    random_delay = False
 
     @classmethod
     async def create(cls, username, password, address):
@@ -48,7 +51,16 @@ class PSWebsocketClient:
         logger.log(TRACE, "Received message from websocket: %s", message)
         return message
 
+    async def wait_before_command(self):
+        if self.random_delay:
+            await asyncio.sleep(_delay_rng.uniform(0.5, 2.0))
+
     async def send_message(self, room, message_list):
+        await self.wait_before_command()
+        await self.send_now(room, message_list)
+
+    async def send_now(self, room, message_list):
+        """Send a command whose wait has already completed."""
         message = room + "|" + "|".join(message_list)
         if logger.isEnabledFor(TRACE):
             # Showdown's /trn command includes a signed login assertion.
