@@ -48,7 +48,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None, diagnostics=false))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None, diagnostics=false, benchmark_open_root=false))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -68,6 +68,7 @@ fn search<'py>(
     virtual_loss: f64,
     cancelled: Option<&Bound<'py, PyAny>>,
     diagnostics: bool,
+    benchmark_open_root: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -109,6 +110,7 @@ fn search<'py>(
         our_widening,
         opp_widening,
         max_actions,
+        benchmark_open_root,
         virtual_loss: virtual_loss as f32,
     };
     let budget = Duration::from_millis(milliseconds - (milliseconds / 20).min(20));
@@ -248,6 +250,23 @@ fn search<'py>(
     if let Some(stats) = stats {
         stats.report(&result, &worlds)?;
     }
+    if benchmark_open_root {
+        // Opponent rankings differ across samples. Aggregated command labels
+        // in the shared output would lose each private neural rank.
+        result.set_item(
+            "opponent_rank_visits",
+            worlds
+                .iter()
+                .map(|w| {
+                    w.result()
+                        .2
+                        .into_iter()
+                        .map(|row| row.2)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+        )?;
+    }
     result.set_item("worlds", results)?;
     result.set_item(
         "sample_visits",
@@ -293,7 +312,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 8)?;
+    m.add("SEARCH_API_VERSION", 9)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

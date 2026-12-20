@@ -153,6 +153,12 @@ python -m fp.search.neural neural/opening.state \
 
 The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`.
 
+### Action cap benchmark
+
+See the [120-position action cap benchmark](benchmarks/action-cap.md) for
+candidate counts beyond ranks 8, 16 and 24, recorded inputs and commands
+for testing normal widening or opening the root immediately.
+
 ### Virtual loss benchmark
 
 After rebuilding with `make neural`, run a sweep from the Foul Play directory.

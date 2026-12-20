@@ -18,6 +18,7 @@ pub struct SearchPolicy {
     pub our_widening: f64,
     pub opp_widening: f64,
     pub max_actions: usize,
+    pub benchmark_open_root: bool,
     pub virtual_loss: f32,
 }
 
@@ -646,7 +647,13 @@ impl<'a> Walk<'a> {
                           exponent: f64,
                           pending: u32,
                           counts: &PendingArms| {
-                let k = policy.width(visits, arms.len(), exponent);
+                // Offline cap audit: admit the entire prefix at the root so
+                // low ranks can compete even with small iteration budgets.
+                let k = if node.root && policy.benchmark_open_root {
+                    policy.max_actions.min(arms.len())
+                } else {
+                    policy.width(visits, arms.len(), exponent)
+                };
                 if k <= 1 {
                     return 0;
                 }
@@ -761,6 +768,7 @@ mod tests {
                 our_widening: 0.5,
                 opp_widening: 0.5,
                 max_actions: MAX_WIDEN,
+                benchmark_open_root: false,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
             },
         )
@@ -792,6 +800,7 @@ mod tests {
             our_widening: 0.3,
             opp_widening: 0.25,
             max_actions: 16,
+            benchmark_open_root: false,
             virtual_loss: 1.0,
         };
         assert_eq!(policy.width(0, 60, policy.our_widening), 1);
