@@ -4,9 +4,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 engine=../poke-engine-doubles
-rev=b4692e5c9c13c9cc20e2aeeea42b469eb74d0a79
+rev=3c227c79a3dbe0c26b5b0b302bbe3de225673317
 if ! git -C "$engine" cat-file -e "$rev^{commit}" 2>/dev/null; then
-    echo "Missing poke-engine-doubles commit $rev. Run git -C $engine fetch origin feature/champions-damage-rolls before rebuilding." >&2
+    echo "Missing poke-engine-doubles commit $rev. Run git -C $engine fetch origin main before rebuilding." >&2
     exit 1
 fi
 out=.build/poke-engine-doubles

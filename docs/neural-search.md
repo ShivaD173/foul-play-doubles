@@ -36,6 +36,14 @@ The [Showdown M-D reference](https://github.com/smogon/pokemon-showdown/tree/71f
 
 To compare roster and item IDs, Mega abilities and stats with the reference, set `SHOWDOWN_MD_SIM` to that revision's built `dist/sim` directory and run `python -m pytest -q tests/test_regulation_md.py`. The comparison checks representation and transformations. It cannot establish the accuracy of every move and item interaction or the checkpoint's strength in M-D.
 
+### Speed ties
+
+When moves have equal priority and effective Speed, the simulator gives each
+tied Pokémon an equal chance to act next, including under Trick Room. It
+rechecks Speed after each action. The search caches the weighted outcomes
+and samples them on each visit. The same rule applies to standard and neural
+search when built with the pinned engine.
+
 ### Damage rolls and HP observations
 
 Foul Play requests all 16 normal or critical rolls for each candidate spread.
@@ -350,7 +358,7 @@ of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/b4692e5c9c13c9cc20e2aeeea42b469eb74d0a79/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/3c227c79a3dbe0c26b5b0b302bbe3de225673317/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 
