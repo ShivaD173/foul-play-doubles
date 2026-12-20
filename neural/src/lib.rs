@@ -47,7 +47,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 /// Each walk keeps its sampled team through all ranking and chance steps.
 /// Repeated indices in the shuffled schedule preserve empirical sample weights.
 #[pyfunction]
-#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1, cancelled=None))]
+#[pyo3(signature=(states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0, turn=1, seen=None, shared=true, schedule=None, our_widening=0.30, opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -64,7 +64,7 @@ fn search<'py>(
     our_widening: f64,
     opp_widening: f64,
     max_actions: usize,
-    virtual_loss: u8,
+    virtual_loss: f64,
     cancelled: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
@@ -98,11 +98,16 @@ fn search<'py>(
             "max_actions must be between 1 and 64",
         ));
     }
+    if !(0.0..=255.0).contains(&virtual_loss) {
+        return Err(PyValueError::new_err(
+            "virtual_loss must be between 0 and 255",
+        ));
+    }
     let policy = SearchPolicy {
         our_widening,
         opp_widening,
         max_actions,
-        virtual_loss: u32::from(virtual_loss),
+        virtual_loss: virtual_loss as f32,
     };
     let budget = Duration::from_millis(milliseconds - (milliseconds / 20).min(20));
     let mut worlds = Vec::new();
@@ -279,7 +284,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 6)?;
+    m.add("SEARCH_API_VERSION", 7)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

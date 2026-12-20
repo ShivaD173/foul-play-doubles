@@ -62,21 +62,23 @@ def test_neural_options_for_live_and_offline_search():
             "--neural-max-actions",
             "8",
             "--neural-virtual-loss",
-            "0",
+            "0.2",
             "--neural-cache-size",
             "2048",
         ]
         assert NeuralSearchOptions.from_args(
             parser.parse_args(custom)
-        ) == NeuralSearchOptions(0.40, 0.35, 8, 0, 2048)
+        ) == NeuralSearchOptions(0.40, 0.35, 8, 0.2, 2048)
         for option, bad in [
             ("our-widening", "nan"),
             ("opp-widening", "1.1"),
             ("our-widening", "-0.1"),
             ("max-actions", "0"),
             ("max-actions", "65"),
-            ("virtual-loss", "-1"),
-            ("virtual-loss", "256"),
+            ("virtual-loss", "-0.01"),
+            ("virtual-loss", "255.01"),
+            ("virtual-loss", "nan"),
+            ("virtual-loss", "inf"),
             ("cache-size", "0"),
         ]:
             with pytest.raises(SystemExit):
@@ -248,10 +250,19 @@ def test_configurable_widening_and_virtual_loss(native):
         4,
     )
     assert run(max_actions=1, virtual_loss=0)[0] == (1, 1)
+    fractional = run(virtual_loss=0.2)[1]
+    assert fractional != run(virtual_loss=0)[1]
+    assert fractional != default
+    assert fractional == run(virtual_loss=0.2)[1]
+    assert run(max_actions=1, virtual_loss=255)[0] == (1, 1)
     for invalid in (
         dict(our_widening=float("nan")),
         dict(opp_widening=1.1),
         dict(max_actions=0),
+        dict(virtual_loss=-0.01),
+        dict(virtual_loss=255.000001),
+        dict(virtual_loss=float("nan")),
+        dict(virtual_loss=float("inf")),
     ):
         with pytest.raises(ValueError):
             run(**invalid)

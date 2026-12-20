@@ -81,7 +81,7 @@ class NeuralSearchOptions:
     our_widening: float = 0.30
     opp_widening: float = 0.25
     max_actions: int = 16
-    virtual_loss: int = 1
+    virtual_loss: float = 1.0
     cache_size: int = 16384
 
     @classmethod
@@ -94,6 +94,14 @@ def add_neural_options(parser, *, live):
         value = float(value)
         if not 0 <= value <= 1:
             raise argparse.ArgumentTypeError("expected an exponent between 0 and 1")
+        return value
+
+    def virtual_loss(value):
+        value = float(value)
+        if not 0 <= value <= 255:
+            raise argparse.ArgumentTypeError(
+                "expected a virtual loss between 0 and 255"
+            )
         return value
 
     def positive_count(value):
@@ -159,11 +167,10 @@ def add_neural_options(parser, *, live):
     )
     parser.add_argument(
         "--neural-virtual-loss",
-        type=int,
-        choices=range(256),
-        metavar="N",
+        type=virtual_loss,
+        metavar="WEIGHT",
         default=NeuralSearchOptions.virtual_loss,
-        help="Temporary zero-score visits per in-flight move, 0 to 255 (default %(default)s)",
+        help="Temporary zero-score visit weight per in-flight move, 0 to 255 including fractions (default %(default)s)",
     )
     parser.add_argument(
         "--neural-cache-size",

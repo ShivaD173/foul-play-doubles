@@ -215,12 +215,14 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-our-widening` | 0.30 | Exponent for our shared decision |
 | `--neural-opp-widening` | 0.25 | Exponent for each opponent configuration |
 | `--neural-max-actions` | 16 | Maximum ranked command pairs per side at every decision (1–64) |
-| `--neural-virtual-loss` | 1 | Temporary zero-score visits per selected action per in-flight walk (0–255) |
+| `--neural-virtual-loss` | 1 | Temporary zero-score visit weight per in-flight walk (0–255, fractions allowed) |
 | `--neural-cache-size` | 16384 | Maximum exact neural observations per decision (positive integer) |
 
 At every node, each side can choose from the first `min(legal_count, max_actions, ceil(max(1, visits) ** exponent))` ranked pairs. Exponents range from 0 to 1. Zero keeps only the top legal action. With the defaults, 13,453 shared visits allow up to 16 of our moves. An opponent configuration with 3,363 visits allows up to eight replies. Tighter limits can miss low-ranked tactical moves.
 
-A pending walk counts once toward widening even when virtual loss is zero. Higher virtual loss discourages other walks in the same batch from following the same action. Temporary visits are removed on completion or cancellation. The offline JSON reports all five settings and `root_actions_visited`, the count of our distinct root command pairs with completed visits for each returned policy.
+With `--neural-virtual-loss 0.2`, five pending simulations through the same action count as one temporary zero-score visit for both the UCB average and exploration bonus. This applies independently to each side. For moves with no completed visits, the first-play estimate tapers to zero as the move's pending weight reaches one. If no sibling has completed a visit, the initial 0.5 estimate also tapers to zero over the first unit of total pending weight.
+
+A pending walk counts once toward widening even when virtual loss is zero. Higher virtual loss discourages other walks in the same batch from following the same action. Reservations are released on completion or cancellation. Only completed visits appear in the results. The offline JSON reports all five settings and `root_actions_visited`, the count of our distinct root command pairs with completed visits for each returned policy.
 
 The following flags reproduce the previous search settings.
 

@@ -57,7 +57,7 @@ def load_model(
     import fp_neural
     from fp.search.neural_model import Evaluator, ve
 
-    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 6:
+    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 7:
         raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
     if fp_neural.OBS_VERSION != ve.OBS_VERSION:
         raise ValueError(

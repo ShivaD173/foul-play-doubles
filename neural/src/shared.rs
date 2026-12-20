@@ -18,13 +18,73 @@ pub struct SearchPolicy {
     pub our_widening: f64,
     pub opp_widening: f64,
     pub max_actions: usize,
-    pub virtual_loss: u32,
+    pub virtual_loss: f32,
 }
 
 impl SearchPolicy {
     fn width(&self, visits: u32, legal: usize, exponent: f64) -> usize {
         let k = (visits.max(1) as f64).powf(exponent).ceil() as usize;
         k.min(self.max_actions).min(legal)
+    }
+}
+
+// Only the ranked prefix needs counters. Allocate on demand, and never
+// add fractional weights to the engine's completed integer visit counts.
+#[derive(Default)]
+struct PendingArms(RefCell<Vec<u16>>);
+
+impl PendingArms {
+    fn reserve(&self, i: usize) {
+        let mut counts = self.0.borrow_mut();
+        if i >= counts.len() {
+            counts.resize(i + 1, 0);
+        }
+        counts[i] += 1; // At most 512 in-flight walks.
+    }
+
+    fn release(&self, i: usize) {
+        self.0.borrow_mut()[i] -= 1;
+    }
+
+    // Same smoothed UCB and tie order as Node::maximize_ucb_for_side.
+    // Only moves inside the widened prefix participate in first-play urgency.
+    fn select(&self, arms: &[MoveNode], parent_visits: u32, loss: f32) -> usize {
+        let counts = self.0.borrow();
+        let mut completed = 0u32;
+        let mut score = 0.0;
+        for arm in arms {
+            completed += arm.visits.load(Ordering::Relaxed);
+            score += arm.total_score_f32();
+        }
+        let pending: u16 = counts.iter().take(arms.len()).sum();
+        let weight = loss * pending as f32;
+        let fpu = if completed == 0 {
+            // The engine starts at 0.5 with no data and uses 0 after one loss.
+            FPU_DEFAULT_Q * (1.0 - weight).max(0.0)
+        } else {
+            (score / (completed as f32 + weight) - FPU_REDUCTION).max(0.0)
+        };
+        let v_min = (parent_visits as f32 / arms.len() as f32).max(1.0);
+        let two_log_n = 2.0 * (parent_visits as f32).ln();
+        let mut best = 0;
+        let mut best_ucb = f32::NEG_INFINITY;
+        for (i, arm) in arms.iter().enumerate() {
+            let n = arm.visits.load(Ordering::Relaxed);
+            let virtual_visits = loss * counts.get(i).copied().unwrap_or(0) as f32;
+            let visits = n as f32 + virtual_visits;
+            let avg = if n == 0 {
+                // A tiny reservation should not immediately erase the prior.
+                fpu * (1.0 - virtual_visits).max(0.0)
+            } else {
+                arm.total_score_f32() / visits
+            };
+            let ucb = avg + (two_log_n / (visits + v_min)).sqrt();
+            if ucb > best_ucb {
+                best = i;
+                best_ucb = ucb;
+            }
+        }
+        best
     }
 }
 
@@ -63,6 +123,7 @@ struct Decision {
     ranking: Cell<bool>,
     visits: Cell<u32>,
     pending: Cell<u32>,
+    ours: PendingArms,
     children: RefCell<HashMap<Observation, Rc<Decision>>>,
 }
 
@@ -79,25 +140,24 @@ struct Binding {
     public: Option<Rc<Decision>>,
     // The engine's i8 in-flight count is too small for 512 concurrent walks.
     pending: Cell<u32>,
+    ours: PendingArms,
+    theirs: PendingArms,
     ranking: Cell<Option<usize>>,
 }
 
 struct Step<'a> {
     parent: &'a Node,
-    virtual_loss: u32,
     binding: Rc<Binding>,
     i: usize,
     j: usize,
 }
 
 impl Step<'_> {
-    fn reserved_arms(&self) -> [&MoveNode; 2] {
-        let options = self.parent.options.get().unwrap();
-        let ours = match &self.binding.public {
-            Some(d) => d.arms.get().unwrap(),
-            None => &options.s1,
-        };
-        [&ours[self.i], &options.s2[self.j]]
+    fn ours(&self) -> &PendingArms {
+        self.binding
+            .public
+            .as_ref()
+            .map_or(&self.binding.ours, |d| &d.ours)
     }
 
     fn reserve(&self) {
@@ -107,11 +167,8 @@ impl Step<'_> {
         if let Some(d) = &self.binding.public {
             d.pending.set(d.pending.get() + 1);
         }
-        if self.virtual_loss > 0 {
-            for arm in self.reserved_arms() {
-                arm.visits.fetch_add(self.virtual_loss, Ordering::AcqRel);
-            }
-        }
+        self.ours().reserve(self.i);
+        self.binding.theirs.reserve(self.j);
     }
 
     fn backup(&self, score: f32) {
@@ -134,11 +191,8 @@ impl Drop for Step<'_> {
         if let Some(d) = &self.binding.public {
             d.pending.set(d.pending.get() - 1);
         }
-        if self.virtual_loss > 0 {
-            for arm in self.reserved_arms() {
-                arm.visits.fetch_sub(self.virtual_loss, Ordering::AcqRel);
-            }
-        }
+        self.ours().release(self.i);
+        self.binding.theirs.release(self.j);
     }
 }
 
@@ -573,25 +627,43 @@ impl<'a> Walk<'a> {
             let entered = u32::from(!node.root);
             let private_n =
                 node.times_visited.load(Ordering::Relaxed) + binding.pending.get() + entered;
-            let (ours, our_n) = match &binding.public {
+            let (ours, our_n, our_pending, our_counts) = match &binding.public {
                 Some(d) => (
                     d.arms.get().unwrap(),
                     d.visits.get() + d.pending.get() + entered,
+                    d.pending.get(),
+                    &d.ours,
                 ),
-                None => (&opts.s1, private_n),
+                None => (&opts.s1, private_n, binding.pending.get(), &binding.ours),
             };
-            // The upstream root selector runs the same UCB over its entire
-            // slice. Call it at every depth with our ranked prefix so the
-            // engine never applies a second square-root cutoff to children.
             let policy = &self.world.policy;
-            let select = |arms: &[MoveNode], visits: u32, exponent: f64| {
+            let select = |arms: &[MoveNode],
+                          visits: u32,
+                          exponent: f64,
+                          pending: u32,
+                          counts: &PendingArms| {
                 let k = policy.width(visits, arms.len(), exponent);
-                self.world
-                    .root
-                    .maximize_ucb_for_side(&arms[..k], visits.max(1))
+                if k <= 1 {
+                    return 0;
+                }
+                if pending == 0 || policy.virtual_loss == 0.0 {
+                    // Use the upstream root selector on our ranked prefix to
+                    // avoid applying the engine's widening a second time.
+                    self.world
+                        .root
+                        .maximize_ucb_for_side(&arms[..k], visits.max(1))
+                } else {
+                    counts.select(&arms[..k], visits.max(1), policy.virtual_loss)
+                }
             };
-            let i = select(ours, our_n, policy.our_widening);
-            let j = select(&opts.s2, private_n, policy.opp_widening);
+            let i = select(ours, our_n, policy.our_widening, our_pending, our_counts);
+            let j = select(
+                &opts.s2,
+                private_n,
+                policy.opp_widening,
+                binding.pending.get(),
+                &binding.theirs,
+            );
             let children = &self.world.children;
             let existing = children.get(&(node.as_key(), i, j)).map(|b| b.sample(rng));
             let child = match existing {
@@ -611,7 +683,6 @@ impl<'a> Walk<'a> {
             let child = unsafe { &*child };
             let step = Step {
                 parent: node,
-                virtual_loss: self.world.policy.virtual_loss,
                 binding,
                 i,
                 j,
@@ -677,7 +748,7 @@ mod tests {
                 our_widening: 0.5,
                 opp_widening: 0.5,
                 max_actions: MAX_WIDEN,
-                virtual_loss: VIRTUAL_LOSS_VISITS,
+                virtual_loss: VIRTUAL_LOSS_VISITS as f32,
             },
         )
         .unwrap()
@@ -708,7 +779,7 @@ mod tests {
             our_widening: 0.3,
             opp_widening: 0.25,
             max_actions: 16,
-            virtual_loss: 1,
+            virtual_loss: 1.0,
         };
         assert_eq!(policy.width(0, 60, policy.our_widening), 1);
         assert_eq!(policy.width(13453, 60, policy.our_widening), 16);
@@ -717,13 +788,39 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_releases_all_512_reservations() {
-        for loss in [0, 1, 2, 3, 255] {
-            check_cancellation(loss);
+    fn fractional_weight_changes_selection_without_changing_results() {
+        let world = fixture();
+        let arms = &world.root.options.get().unwrap().s1[..2];
+        let pending = PendingArms::default();
+        for _ in 0..20 {
+            arms[0].add_result(0.7);
+            arms[1].add_result(0.6);
         }
+        for _ in 0..10 {
+            pending.reserve(0);
+        }
+        // Q for the first move drops from 14/22 to 14/24, crossing 0.6.
+        assert_eq!(pending.select(arms, 50, 0.2), 0);
+        assert_eq!(pending.select(arms, 50, 0.4), 1);
+        assert_eq!(arms[0].visits.load(Ordering::Relaxed), 20);
     }
 
-    fn check_cancellation(loss: u32) {
+    #[test]
+    fn tiny_weight_preserves_first_play_urgency() {
+        let world = fixture();
+        let arms = &world.root.options.get().unwrap().s1[..2];
+        let pending = PendingArms::default();
+        for _ in 0..10 {
+            arms[1].add_result(0.7);
+        }
+        pending.reserve(0);
+        assert_eq!(pending.select(arms, 11, 0.0), 0);
+        assert_eq!(pending.select(arms, 11, 0.01), 0);
+        assert_eq!(pending.select(arms, 11, 1.0), 1);
+    }
+
+    #[test]
+    fn cancellation_releases_all_512_reservations() {
         let mut worlds = [fixture(), fixture()];
         let batch = World::root_batch(&worlds, true, false).unwrap();
         World::install_roots(&mut worlds, true, &vec![1.; batch.actions.len() / 5]);
@@ -735,7 +832,6 @@ mod tests {
             .map(|_| {
                 let step = Step {
                     parent: &w.root,
-                    virtual_loss: loss,
                     binding: binding.clone(),
                     i: 0,
                     j: 0,
@@ -746,8 +842,12 @@ mod tests {
             .collect();
         assert_eq!(binding.pending.get(), 512);
         assert_eq!(public.pending.get(), 512);
-        assert_eq!(arm.visits.load(Ordering::Relaxed), 512 * loss);
+        assert_eq!(arm.visits.load(Ordering::Relaxed), 0);
+        assert_eq!(public.ours.0.borrow()[0], 512);
+        assert_eq!(binding.theirs.0.borrow()[0], 512);
         drop(pending);
+        assert_eq!(public.ours.0.borrow()[0], 0);
+        assert_eq!(binding.theirs.0.borrow()[0], 0);
         assert_eq!(binding.pending.get(), 0);
         assert_eq!(public.pending.get(), 0);
         assert_eq!(arm.visits.load(Ordering::Relaxed), 0);
