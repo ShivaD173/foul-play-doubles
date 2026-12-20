@@ -83,11 +83,9 @@ python -c "import poke_engine, fp_neural, vgc_engine"
 
 Extract the [v0.3.6 model archive](https://github.com/HibikiDev/openVGCengine/releases/download/v0.3.6/openVGCengine-0.3.6-models-ckpt_87000.zip) into the sibling checkout. Only `../openVGCengine/models/ckpt_87000.pt` is needed. The tested file has SHA-256 `83e10e90a3000d18f3fdfbe7a23fb1ec9be8b017139a65c864e202235659e859`. The model and weights stay external to this repository.
 
-For [comparisons with 75k](benchmarks/checkpoints.md), an explicit
-`ckpt_75000.pt` path still works. It logs a warning and reuses the old
-empty ability embedding for Special Order. Only 87k has a trained entry
-for that ability. Both releases report observation version 6, so the
-build and model loader also check the ability vocabulary.
+The loader rejects [older 75k weights](benchmarks/checkpoints.md) because
+they lack a trained entry for Special Order. Both releases report observation
+version 6, so the build and model loader also check the ability vocabulary.
 
 ## Head-to-head battles
 

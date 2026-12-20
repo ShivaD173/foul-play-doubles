@@ -8,7 +8,9 @@ first move pair in neural order, before MCTS. Live selection uses 85%.
 This audit stops before the endgame tiebreaker and softmax.
 
 The [75k and 87k checkpoint comparison](checkpoints.md) revisits these
-positions with both models and includes paired M-D battles.
+positions with both models and includes paired M-D battles. The tables
+below report the original 75k runs. The commands use 87k so you can
+repeat the experiments on the current build. Results may differ.
 
 ## Minimum actions below the root
 
@@ -55,7 +57,7 @@ The benchmark script runs one setting at a time.
 
 ```sh
 python scripts/benchmark_action_cap.py --natural \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-device cpu --neural-precision bf16 --neural-threads 4 \
   --neural-batch-size 64 --neural-virtual-loss 0.05 \
   --neural-our-widening 0.30 --neural-opp-widening 0.30 \
@@ -102,7 +104,7 @@ to 0.40 or 0.50. Choose a separate output file for each run.
 
 ```sh
 python scripts/benchmark_action_cap.py --natural \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-device cpu --neural-precision bf16 --neural-threads 4 \
   --neural-batch-size 64 --neural-virtual-loss 0.05 \
   --neural-max-actions 16 --neural-our-widening 0.30 --neural-opp-widening 0.30 \
@@ -315,7 +317,7 @@ run the cap 64 experiments with the following commands.
 ```sh
 audit() {
   python scripts/benchmark_action_cap.py \
-    --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+    --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
     --neural-device cpu --neural-precision bf16 --neural-threads 4 \
     --neural-max-actions 64 --neural-our-widening 0.50 --neural-opp-widening 0.50 \
     --neural-virtual-loss 0.05 "$@"
@@ -334,7 +336,7 @@ The original cap 32 screen uses the benchmark defaults.
 
 ```sh
 python scripts/benchmark_action_cap.py \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-precision bf16 --output screen.csv
 ```
 
@@ -342,7 +344,7 @@ For a live-style test on Apple Silicon using a 20-second budget per position:
 
 ```sh
 python scripts/benchmark_action_cap.py \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-device mps --neural-precision fp32 --neural-batch-size 512 \
   --neural-max-actions 32 --natural --search-time-ms 20000 \
   --output natural.csv

@@ -41,27 +41,23 @@ def test_neural_extensions_reject_stale_ability_ids(native, monkeypatch):
             check_neural_extensions()
 
 
-def test_special_order_embedding_is_trained_or_legacy_empty(monkeypatch):
+def test_reject_checkpoint_without_special_order(tmp_path, monkeypatch):
     ve = pytest.importorskip("vgc_engine")
     pytest.importorskip("vgc_trainer")
     torch = pytest.importorskip("torch")
-    from fp.search.neural_model import _check_ability_weights
+    from fp.search.neural_model import Evaluator
 
     monkeypatch.setattr(ve, "ABILITY_VOCAB", 320)
-    weights = torch.arange(320).reshape(-1, 1)
-    ck = {"model": {"ability.weight": weights}}
-    _check_ability_weights(ck)
-    assert ck["model"]["ability.weight"] is weights
-
-    ck["model"]["ability.weight"] = weights[:319]
-    _check_ability_weights(ck)
-    legacy = ck["model"]["ability.weight"]
-    assert torch.equal(legacy[:319], weights[:319])
-    assert torch.equal(legacy[319], weights[0])
-
-    ck["model"]["ability.weight"] = weights[:318]
-    with pytest.raises(ValueError, match="ability vocabulary"):
-        _check_ability_weights(ck)
+    path = tmp_path / "legacy.pt"
+    torch.save(
+        {
+            "meta": {"obs_version": ve.OBS_VERSION},
+            "model": {"ability.weight": torch.zeros(319, 1)},
+        },
+        path,
+    )
+    with pytest.raises(ValueError, match="ckpt_87000"):
+        Evaluator(path, threads=torch.get_num_threads())
 
 
 def test_neural_options_for_live_and_offline_search():

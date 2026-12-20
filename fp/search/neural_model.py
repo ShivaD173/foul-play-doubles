@@ -2,7 +2,6 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-import logging
 import numpy as np
 import torch
 import vgc_engine as ve
@@ -157,25 +156,6 @@ def cache_move_vectors(net):
     net.move_vec = lookup
 
 
-def _check_ability_weights(ck):
-    weights = ck["model"]["ability.weight"]
-    if weights.shape[0] == ve.ABILITY_VOCAB:
-        return
-    if weights.shape[0] == 319 and ve.ABILITY_VOCAB == 320:
-        # The upstream training loader randomly initializes new vocabulary
-        # rows. Preserve the 75k model's empty token when replaying old runs.
-        logging.getLogger(__name__).warning(
-            "Legacy checkpoint lacks Special Order. Using its empty ability "
-            "embedding for this move search. Use ckpt_87000.pt for M-D."
-        )
-        ck["model"]["ability.weight"] = torch.cat((weights, weights[:1]))
-        return
-    raise ValueError(
-        "Checkpoint ability vocabulary does not match openVGCengine. "
-        "Use ckpt_87000.pt with v0.3.6 and rebuild with 'make neural'."
-    )
-
-
 class Evaluator:
     def __init__(
         self,
@@ -197,7 +177,12 @@ class Evaluator:
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if not obs_compatible(ck["meta"].get("obs_version"), ve.OBS_VERSION):
             raise ValueError("incompatible model observation version")
-        _check_ability_weights(ck)
+        # The trainer silently initializes missing ability rows at random.
+        if ck["model"]["ability.weight"].shape[0] != ve.ABILITY_VOCAB:
+            raise ValueError(
+                "Checkpoint ability vocabulary does not match openVGCengine. "
+                "Use ckpt_87000.pt with v0.3.6."
+            )
         self.policy = load_policy(ck, torch.device(self.device)).eval()
         net = bare(self.policy)
         if net.needs_calc or not hasattr(net, "condition"):
