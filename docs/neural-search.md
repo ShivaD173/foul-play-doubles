@@ -155,9 +155,10 @@ The fixture is a synthetic four-on-four opening. It measures single-state search
 
 ### Action cap benchmark
 
-See the [120-position action cap benchmark](benchmarks/action-cap.md) for
-candidate counts beyond ranks 8, 16 and 24, recorded inputs and commands
-for testing normal widening or opening the root immediately.
+The [action cap benchmark](benchmarks/action-cap.md) counts positions where
+an action outside the neural top 8, 16, 24 or 32 reaches 75%, 80% or 85%
+of the visit leader. It includes 120 recorded positions and commands to
+compare normal widening with opening the root immediately.
 
 ### Virtual loss benchmark
 

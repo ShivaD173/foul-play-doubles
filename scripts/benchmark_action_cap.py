@@ -14,15 +14,16 @@ from config import NeuralSearchOptions, add_neural_options  # noqa: E402
 from fp.search.neural import load_model, search  # noqa: E402
 
 FIXTURE = ROOT / "docs/benchmarks/md-action-cap.jsonl.gz"
-CUTS = (8, 16, 24)
+CUTS = (8, 16, 24, 32)
+THRESHOLDS = (75, 80, 85)
 
 
-def candidate_ranks(visits):
-    """Inclusive 75% visit cutoff, independent of the live selection policy."""
+def candidate_ranks(visits, percent=75):
+    """Return neural ranks meeting the inclusive percentage of the leader's visits."""
     best = max(visits, default=0)
     if best == 0:
         return []
-    return [i for i, n in enumerate(visits, 1) if 4 * n >= 3 * best]
+    return [i for i, n in enumerate(visits, 1) if 100 * n >= percent * best]
 
 
 def summarize(position, arms, opponents):
@@ -79,26 +80,29 @@ def run(position, args, model):
     return summarize(position, arms, result.get("opponent_rank_visits", []))
 
 
-def report(rows):
+def report(rows, max_actions):
     searched = [r for r in rows if r["simulations"]]
-    candidates = sum(r["candidate_count"] for r in searched)
-    print(
-        f"\n{len(searched)} searches, {candidates} actions at >=75% of the most visits per position"
-    )
-    print(
-        " Cut   Legal beyond   Any beyond   All beyond   Actions beyond   Leader beyond"
-    )
-    for k in CUTS:
-        counts = [r[f"candidates_past_{k}"] for r in searched]
-        all_beyond = sum(
-            r[f"candidates_past_{k}"] == r["candidate_count"] for r in searched
+    visits = [list(map(int, r["visits_by_rank"].split())) for r in searched]
+    for percent in THRESHOLDS:
+        ranks = [candidate_ranks(v, percent) for v in visits]
+        print(
+            f"\n{len(searched)} searches, {sum(map(len, ranks))} actions "
+            f"at >={percent}% of the most visits per position"
         )
         print(
-            f"{k:4d} {sum(r['legal'] > k for r in searched):14d}"
-            f" {sum(n > 0 for n in counts):12d}"
-            f" {all_beyond:12d} {sum(counts):16d}"
-            f" {sum(r['leader_rank'] > k for r in searched):15d}"
+            " Cut   Legal beyond   Tried beyond   Any beyond   All beyond   Actions beyond   Leader beyond"
         )
+        for k in CUTS:
+            if k >= max_actions:
+                continue  # A capped search cannot test ranks above its own cap.
+            print(
+                f"{k:4d} {sum(r['legal'] > k for r in searched):14d}"
+                f" {sum(any(v[k:]) for v in visits):14d}"
+                f" {sum(r[-1] > k for r in ranks):12d}"
+                f" {sum(r[0] > k for r in ranks):12d}"
+                f" {sum(i > k for r in ranks for i in r):16d}"
+                f" {sum(r['leader_rank'] > k for r in searched):15d}"
+            )
 
 
 def main():
@@ -165,7 +169,7 @@ def main():
                 f"{len(rows)}/{len(positions)} {row['position']} leader rank {row['leader_rank']}",
                 flush=True,
             )
-    report(rows)
+    report(rows, args.neural_max_actions)
 
 
 if __name__ == "__main__":
