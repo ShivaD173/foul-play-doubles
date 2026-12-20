@@ -834,3 +834,55 @@ def test_manual_choice_frees_dedicated_worker_for_next_turn(native):
             assert worker.submit(os.getpid).result(timeout=3) == pid
     finally:
         shutdown_search_executor()
+
+
+def test_shared_root_counts_actual_wins_separately_from_perfect_predictions(native):
+    import numpy as np
+    from poke_engine import State, Side, Pokemon, Move
+
+    def perfect(*args):
+        return np.ones(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    predicted = native.search([OPENING], perfect, iterations=1, milliseconds=0)
+    assert sum(row[1] for row in predicted["worlds"][0][1]) == 1
+    assert not any(
+        wins or losses or turns for wins, losses, turns in predicted["root_finishes"]
+    )
+
+    opening = State.from_string(OPENING)
+    # Give Arcanine attacks that can end the battle immediately, plus Protect
+    # which requires another turn. Both worlds use the same root order.
+    ours = opening.side_one.pokemon
+    for i in (0, 2, 3):
+        ours[i].hp = 0
+    ours[1].moves = [
+        Move(id=m) for m in ("flareblitz", "extremespeed", "protect", "snarl")
+    ]
+    states = []
+    for hp in (1, 2):
+        foe = Pokemon(id="rillaboom", hp=hp, moves=[Move(id="grassyglide")])
+        states.append(
+            State(
+                side_one=Side(
+                    pokemon=ours,
+                    slot_a=opening.side_one.slot_a,
+                    slot_b=opening.side_one.slot_b,
+                ),
+                side_two=Side(
+                    pokemon=[foe] + [Pokemon(hp=0)] * 5,
+                    slot_a=opening.side_two.slot_a,
+                    slot_b=opening.side_two.slot_b,
+                ),
+            ).to_string()
+        )
+    r = native.search(states, perfect, milliseconds=0, iterations=4096, seed=5)
+    _, arms, _ = r["worlds"][0]
+    assert r["sample_visits"] == [2048, 2048]
+    assert sum(v for _, _, v in arms) == 4096
+    stats = {
+        pair[1]: (v, *counts) for (pair, _, v), counts in zip(arms, r["root_finishes"])
+    }
+    visits, wins, losses, turns = stats["flareblitz,2,a"]
+    assert visits == wins == turns and visits > 128 and losses == 0
+    visits, wins, losses, turns = stats["protect"]
+    assert 0 < wins <= visits and turns >= 2 * wins and losses == 0

@@ -66,7 +66,7 @@ Coach | Turn 1 | Bot selection probability
 ```
 
 Percentages describe how often the bot would select each pair after its
-85% visit cutoff and softmax.
+85% visit cutoff, neural [endgame tiebreaker](docs/neural-search.md#final-action-selection) and softmax.
 These percentages do not estimate your chance of winning. The coach uses the
 four Pokémon you actually bring. It works with standard and neural search.
 

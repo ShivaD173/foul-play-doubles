@@ -2,6 +2,7 @@ import logging
 import math
 import random
 from contextlib import ExitStack
+from dataclasses import dataclass
 from multiprocessing import Pipe
 from multiprocessing.connection import wait
 from copy import deepcopy
@@ -32,6 +33,17 @@ logger = logging.getLogger(__name__)
 NUM_RESERVES = 2
 MIN_RELATIVE_VISITS = 0.85
 MOVE_TEMPERATURE = 0.10
+MIN_FINISH_VISITS = 128
+MIN_FINISH_WIN_SHARE = 0.99
+MIN_FINISH_SCORE = 0.999
+FINISH_TIE_TURNS = 0.05
+
+
+@dataclass
+class NeuralMctsResult(MctsResult):
+    # Terminal wins, terminal losses and summed winning turns in side_one order.
+    # Only the selectable prefix of the shared root has counters.
+    root_finishes: list[tuple[int, int, int]]
 
 
 def team_preview_shuffle(battle):
@@ -127,10 +139,53 @@ def log_root_actions(result, index, *, neural=False):
             avg = f"{action.total_score / visits:.4f}" if visits else "n/a"
             share = visits / max(1, result.total_visits)
             prefix = f"neural_rank={rank} " if ranked else ""
+            detail = ""
+            if (
+                ranked
+                and isinstance(result, NeuralMctsResult)
+                and rank <= len(result.root_finishes)
+            ):
+                wins, losses, turns = result.root_finishes[rank - 1]
+                mean = f"{turns / wins:.3f}" if wins else "n/a"
+                detail = f" terminal_wins={wins} terminal_losses={losses} mean_win_turns={mean}"
             lines.append(
-                f"  {prefix}{action.move_choice} visits={visits} ({share:.2%}) avg_score={avg}"
+                f"  {prefix}{action.move_choice} visits={visits} ({share:.2%}) avg_score={avg}{detail}"
             )
         logger.debug("%s root policy %s:\n%s", side, index, "\n".join(lines))
+
+
+def _fast_wins(tree: NeuralMctsResult, candidates):
+    """Break near-certain wins by time to victory after the visit cutoff."""
+    eligible = set(candidates)
+    means = {}
+    complete = {}
+    for arm, (wins, losses, turns) in zip(tree.side_one, tree.root_finishes):
+        if (
+            arm.move_choice in eligible
+            and arm.visits >= MIN_FINISH_VISITS
+            and not losses
+            and wins >= MIN_FINISH_WIN_SHARE * arm.visits
+            and arm.total_score >= MIN_FINISH_SCORE * arm.visits
+        ):
+            means[arm.move_choice] = turns / wins
+            if wins == arm.visits:
+                complete[arm.move_choice] = means[arm.move_choice]
+    # Prefer an observed win on every visit to a quicker line that still
+    # depends on a neural prediction for some of its outcomes.
+    means = complete or means
+    if not means:
+        return None
+
+    fastest = min(means.values())
+    keep = {a for a, turns in means.items() if turns <= fastest + FINISH_TIE_TURNS}
+    if len(keep) != len(candidates):
+        logger.info(
+            "Endgame tiebreaker kept %d/%d actions (fastest mean %.2f turns)",
+            len(keep),
+            len(candidates),
+            fastest,
+        )
+    return keep
 
 
 def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
@@ -176,8 +231,16 @@ def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
         candidates.append(action)
         weights.append(math.exp((relative - 1) / MOVE_TEMPERATURE))
 
-    total = sum(weights)
-    return [(action, weight / total) for action, weight in zip(candidates, weights)]
+    weighted = list(zip(candidates, weights))
+    if len(candidates) > 1 and len(mcts_results) == 1:
+        tree = mcts_results[0][0]
+        if isinstance(tree, NeuralMctsResult):
+            keep = _fast_wins(tree, candidates)
+            if keep:
+                weighted = [(a, w) for a, w in weighted if a in keep]
+
+    total = sum(w for _, w in weighted)
+    return [(action, weight / total) for action, weight in weighted]
 
 
 def select_move_from_mcts_results(mcts_results):

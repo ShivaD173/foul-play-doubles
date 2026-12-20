@@ -492,8 +492,16 @@ impl<'a> Walk<'a> {
             if self.path.len() > 64 {
                 return Err("too many unresolved replacement phases".into());
             }
-            if node.depth >= MCTS_MAX_DEPTH || self.state.battle_is_over() != 0. {
+            // World::new already rejects finished roots. Reuse the outcome
+            // here instead of checking both teams again inside value().
+            if node.depth >= MCTS_MAX_DEPTH {
                 return self.value(batch);
+            }
+            if !node.root {
+                let outcome = self.state.battle_is_over();
+                if outcome != 0.0 {
+                    return Ok(Request::Terminal(outcome.max(0.)));
+                }
             }
             let bound = self.world.bindings.borrow().get(&node.as_key()).cloned();
             let binding = if node.options.get().is_some() {
@@ -627,11 +635,26 @@ impl<'a> Walk<'a> {
         }
     }
 
+    // All shared worlds install the same ranked side-one root. Only count
+    // engine outcomes here, never a value prediction rounded to 1.0.
+    pub fn record_terminal(&self, finishes: &mut [(u32, u32, u32)], value: f32) {
+        let (wins, losses, turns) = &mut finishes[self.path[0].i];
+        if value > 0.0 {
+            *wins += 1;
+            // Engine depth counts completed turns, excluding replacement steps.
+            *turns += u32::from(self.node.depth);
+        } else {
+            *losses += 1;
+        }
+    }
+
     pub fn finish(self, score: f32) -> usize {
         self.node.times_visited.fetch_add(1, Ordering::Relaxed);
-        if let Some(binding) = self.world.bindings.borrow().get(&self.node.as_key()) {
-            if let Some(d) = &binding.public {
-                d.visits.set(d.visits.get() + 1);
+        if self.world.shared {
+            if let Some(binding) = self.world.bindings.borrow().get(&self.node.as_key()) {
+                if let Some(d) = &binding.public {
+                    d.visits.set(d.visits.get() + 1);
+                }
             }
         }
         for step in self.path.iter().rev() {

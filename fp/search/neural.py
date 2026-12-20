@@ -12,10 +12,11 @@ from pathlib import Path
 import secrets
 from time import perf_counter
 
-from poke_engine import MctsResult, MctsSideResult
+from poke_engine import MctsSideResult
 
 from config import FoulPlayConfig, NeuralSearchOptions, TRACE, add_neural_options
 from fp.search.executor import get_neural_executor
+from fp.search.main import NeuralMctsResult
 from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ def load_model(
     import fp_neural
     from fp.search.neural_model import Evaluator, ve
 
-    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 5:
+    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 6:
         raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
     if fp_neural.OBS_VERSION != ve.OBS_VERSION:
         raise ValueError(
@@ -113,11 +114,13 @@ def search(states, model, **budget):
             mean_encoder_batch=cache.encoded_states / max(1, cache.encoder_batches),
             max_encoder_batch=cache.max_encoder_batch,
         )
+    finishes = result.pop("root_finishes", [])
     result["worlds"] = [
-        MctsResult(
+        NeuralMctsResult(
             [MctsSideResult(*row) for row in ours],
             [MctsSideResult(*row) for row in theirs],
             visits,
+            finishes,
         )
         for visits, ours, theirs in result["worlds"]
     ]

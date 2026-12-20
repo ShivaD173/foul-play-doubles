@@ -135,6 +135,8 @@ fn search<'py>(
     let mut active = Vec::new();
     let mut started = 0;
     let mut depths = [0u32; 7];
+    // One counter tuple per selectable joint action, independent of tree size.
+    let mut finishes = vec![(0u32, 0u32, 0u32); max_actions];
     let mut estimate = Duration::ZERO;
     let limit = if forced { 0 } else { limit };
     let mut next_poll = start;
@@ -194,7 +196,12 @@ fn search<'py>(
                     active.push(walk);
                     continue;
                 }
-                Request::Terminal(value) => value,
+                Request::Terminal(value) => {
+                    if shared {
+                        walk.record_terminal(&mut finishes, value);
+                    }
+                    value
+                }
                 Request::Value(i) => (scores[i].clamp(-1., 1.) + 1.) * 0.5,
             };
             depths[walk.finish(value)] += 1;
@@ -223,6 +230,10 @@ fn search<'py>(
             .map(|r| r.1.iter().filter(|a| a.2 > 0).count())
             .collect::<Vec<_>>(),
     )?;
+    if shared {
+        finishes.truncate(results[0].1.len());
+        result.set_item("root_finishes", finishes)?;
+    }
     result.set_item("worlds", results)?;
     result.set_item(
         "sample_visits",
@@ -268,7 +279,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 5)?;
+    m.add("SEARCH_API_VERSION", 6)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())

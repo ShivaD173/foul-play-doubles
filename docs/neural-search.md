@@ -119,7 +119,7 @@ python scripts/benchmark_battles.py \
 - To sample another folder, pass `--team-dir path/to/teams`. Use one legal
   six-Pokémon Showdown export per `.team` or `.txt` file. To cycle through
   fixed matchups instead, supply explicit paths such as `team-a.txt team-b.txt`.
-- Both bots use the current Foul Play client, simulator and final move selection.
+- Both bots use the same Foul Play client, simulator and visit cutoff. Neural search also uses the endgame tiebreaker described below.
   Standard MCTS runs four independent samples in parallel. Neural MCTS uses
   a shared tree. The two bots take turns searching during play to avoid competing for CPU.
   An eight-turn game at five seconds per decision takes roughly 80 seconds
@@ -164,9 +164,22 @@ progressive widening. A forced choice has 100% selection probability and
 records zero simulations and zero inference batches. Rebuild with `make neural`
 to update the native search.
 
-After combining visit shares across samples, Foul Play keeps actions with at least 85% of the leader's share. It draws one action using softmax with temperature 0.10 and weights `exp((share / best_share - 1) / 0.10)`. With 100, 90 and 84 visits, the first two actions have selection probabilities of 73.1% and 26.9%. The third is excluded. Tied leaders get equal weight.
+After combining visit shares across samples, Foul Play keeps actions with at least 85% of the leader's share. It draws one action using softmax with temperature 0.10 and weights `exp((share / best_share - 1) / 0.10)`. With 100, 90 and 84 visits, the first two actions have selection probabilities of 73.1% and 26.9%. The third is excluded. Leaders that remain tied after filtering get equal weight.
 
-This applies to team preview, live moves and the offline command. It leaves tree exploration and progressive widening unchanged. The live log shows visit shares, final selection probabilities and the chosen action separately.
+Neural search checks for a quick finish between the visit cutoff and the
+softmax. An eligible action needs at least 128 visits, a mean score of 0.999
+or higher, at least 99% of visits ending in a simulated win and zero simulated
+losses. A neural prediction alone never counts as a win. If any qualifying
+action won on every visit, only those fully resolved actions compete. These
+are observations from the search, not a proof of a forced win.
+
+Keep actions within 0.05 turns of the shortest mean win time and apply the
+usual softmax to those actions. The engine counts completed turns, so forced
+replacements do not add a turn. If nothing qualifies, the original visit
+policy applies. Coach mode, autoplay and the offline neural command use the
+same rule. Team preview, standard MCTS, tree exploration and progressive
+widening are unchanged. At `DEBUG`, neural root actions include terminal
+wins, terminal losses and mean turns to win.
 
 ## Apple Silicon and batch sizing
 
