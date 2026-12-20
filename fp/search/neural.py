@@ -43,6 +43,24 @@ def tune_batch_size(model, *, live):
     return min(size for size in sizes if rates[size] >= threshold), rates
 
 
+def check_neural_extensions():
+    import fp_neural
+    import vgc_engine as ve
+
+    # Both the 75k and 87k releases use observation version 6. Only the
+    # latter includes Special Order, and the two extensions build separately.
+    if (
+        getattr(fp_neural, "SEARCH_API_VERSION", 0) < 7
+        or getattr(fp_neural, "ABILITY_VOCAB", None) != ve.ABILITY_VOCAB
+        or ve.ABILITY_VOCAB < 320
+        or fp_neural.OBS_VERSION != ve.OBS_VERSION
+    ):
+        raise RuntimeError(
+            "Use openVGCengine v0.3.6 for Champions M-D and rebuild both "
+            "extensions with 'make neural'"
+        )
+
+
 @lru_cache(maxsize=1)
 def load_model(
     checkpoint,
@@ -54,15 +72,9 @@ def load_model(
     live=False,
     options=NeuralSearchOptions(),
 ):
-    import fp_neural
-    from fp.search.neural_model import Evaluator, ve
+    check_neural_extensions()
+    from fp.search.neural_model import Evaluator
 
-    if getattr(fp_neural, "SEARCH_API_VERSION", 0) < 7:
-        raise RuntimeError("Rebuild the Champions M-D extensions with 'make neural'")
-    if fp_neural.OBS_VERSION != ve.OBS_VERSION:
-        raise ValueError(
-            "rebuild fp-neural with the matching model observation encoder"
-        )
     model = Evaluator(checkpoint, precision, threads, device, options=options)
     logger.info("Neural search settings %s", options)
     if batch_size is None:

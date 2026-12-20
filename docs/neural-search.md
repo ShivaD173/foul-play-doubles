@@ -13,17 +13,26 @@ For each opposing Pokémon, the sampler first looks for Smogon's M-D spreads in 
 
 Pikalytics publishes in-game ranked doubles data. Both M-D formats use that same source. The sampler weights the listed stat point spreads by their reported usage and keeps any nature revealed by the team sheet. When the nature is unknown, it treats nature and spread as independent because Pikalytics reports their frequencies separately. The bot fetches only missing opponents at preview or attachment and caches the data for 24 hours in `data/smogon_stats_cache/`. Turn search makes no usage requests.
 
-For an existing installation, fetch the engine revision and rebuild once from the Foul Play directory.
+For an existing installation with [openVGCengine v0.3.6](https://github.com/HibikiDev/openVGCengine/releases/tag/v0.3.6)
+and its 87k checkpoint, rebuild once from the Foul Play directory. This
+recompiles both neural extensions even if your Python environment already
+contains the previous versions.
 
 ```sh
-git -C ../poke-engine-doubles fetch origin feature/champions-damage-rolls
+git -C ../poke-engine-doubles fetch origin main
 source .venv/bin/activate
 make neural
+python -m fp.search.neural neural/opening.state \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt --iterations 64
 ```
+
+Use `--neural-checkpoint ../openVGCengine/models/ckpt_87000.pt` in your
+existing bot or coach command. Other search options can stay the same.
+The battle benchmark defaults to 87k. Live neural search remains opt-in.
 
 The [pinned engine revision](../scripts/prepare-engine.sh) includes the M-D mechanics. The build extracts it from the sibling Git repository into `.build/poke-engine-doubles` and compiles both `poke_engine` and `fp_neural` from that copy. The sibling working tree stays untouched. Run `make prepare-engine` first if building directly with Cargo on a fresh checkout.
 
-The [Showdown M-D reference](https://github.com/smogon/pokemon-showdown/tree/71f3f3178ae50583272f9686a29c6c3a877f3e6f/data/mods/champions) includes Special Order on all three forms of Mega Tatsugiri. It gives the user one Special Attack stage on Mega Evolution and subsequent entries. The simulator handles the boost. For live updates, the client reads Showdown's boost event once. The M-C checkpoint has no Special Order token, so the encoder leaves that ability ID empty and passes the Mega species, current stats and actual boost stages. This update uses the existing weights.
+The [Showdown M-D reference](https://github.com/smogon/pokemon-showdown/tree/71f3f3178ae50583272f9686a29c6c3a877f3e6f/data/mods/champions) includes Special Order on all three forms of Mega Tatsugiri. It gives the user one Special Attack stage on Mega Evolution and subsequent entries. The simulator handles the boost. For live updates, the client reads Showdown's boost event once. The 87k model receives Special Order as ability ID 319 alongside the Mega species, current stats and actual boost stages.
 
 To compare roster and item IDs, Mega abilities and stats with the reference, set `SHOWDOWN_MD_SIM` to that revision's built `dist/sim` directory and run `python -m pytest -q tests/test_regulation_md.py`. The comparison checks representation and transformations. It cannot establish the accuracy of every move and item interaction or the checkpoint's strength in M-D.
 
@@ -55,8 +64,7 @@ For a fresh checkout, get these sibling repositories **before** running `make se
 
 ```sh
 git clone https://github.com/ShivaD173/poke-engine-doubles.git ../poke-engine-doubles
-git clone https://github.com/ShivaD173/openVGCengine.git ../openVGCengine
-git -C ../openVGCengine checkout --detach a9e49278984edfa49e796c4dac292ff9c6e25f6d
+git clone --branch v0.3.6 https://github.com/HibikiDev/openVGCengine.git ../openVGCengine
 ```
 
 `make setup` creates or reuses `.venv`, installs the `neural` dependency group from [pyproject.toml](../pyproject.toml) with pip 25.1 or newer, and builds the Mega version of `poke_engine`, `vgc_engine` and `fp_neural`. It uses the standard PyTorch package on macOS and the CPU wheel on Linux. It registers the sibling trainer via `foul_play_trainer.pth` in the virtual environment and verifies imports. Keep both checkouts in place. Rerun setup after moving the repositories or changing native sources.
@@ -73,7 +81,13 @@ source .venv/bin/activate
 python -c "import poke_engine, fp_neural, vgc_engine"
 ```
 
-Download the [openVGCengine release models](https://github.com/HibikiDev/openVGCengine/releases) into the sibling checkout. Only `../openVGCengine/models/ckpt_75000.pt` is needed. The tested file has SHA-256 `e7bea4a0ab1affea2b4f6ea2fb1961fbfc1f9ec4a1a1981184e9f9b2538d8af1`. The model and weights stay external to this repository.
+Extract the [v0.3.6 model archive](https://github.com/HibikiDev/openVGCengine/releases/download/v0.3.6/openVGCengine-0.3.6-models-ckpt_87000.zip) into the sibling checkout. Only `../openVGCengine/models/ckpt_87000.pt` is needed. The tested file has SHA-256 `83e10e90a3000d18f3fdfbe7a23fb1ec9be8b017139a65c864e202235659e859`. The model and weights stay external to this repository.
+
+For [comparisons with 75k](benchmarks/checkpoints.md), an explicit
+`ckpt_75000.pt` path still works. It logs a warning and reuses the old
+empty ability embedding for Special Order. Only 87k has a trained entry
+for that ability. Both releases report observation version 6, so the
+build and model loader also check the ability vocabulary.
 
 ## Head-to-head battles
 
@@ -104,7 +118,7 @@ For 20 games on Apple Silicon using the same pool, run
 ```sh
 python scripts/benchmark_battles.py \
   --pairs 10 --search-time-ms 5000 --search-parallelism 4 \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-device mps --neural-precision fp32 --neural-batch-size 256 \
   --neural-threads 4 --neural-samples 4 \
   --neural-our-widening 0.30 --neural-opp-widening 0.30 \
@@ -147,7 +161,7 @@ From this repository, activate the environment in each new shell. Setup already 
 ```sh
 source .venv/bin/activate
 python -m fp.search.neural neural/opening.state \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
 ```
 
@@ -166,7 +180,7 @@ After rebuilding with `make neural`, run a sweep from the Foul Play directory.
 
 ```sh
 python -m fp.search.neural neural/opening.state \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-device mps --neural-precision fp32 --neural-threads 4 \
   --neural-batch-size 512 --neural-our-widening 0.30 --neural-opp-widening 0.30 \
   --neural-max-actions 16 --neural-cache-size 16384 \
@@ -229,7 +243,7 @@ Use a native arm64 Python environment on macOS. With the shell environment above
 
 ```sh
 python -m fp.search.neural neural/opening.state \
-  --neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+  --neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
   --neural-device mps --neural-precision fp32 --neural-batch-size auto \
   --search-time-ms 5000
 ```
@@ -311,7 +325,7 @@ The following flags reproduce the previous search settings.
 Keep the environment above and append these flags to the usual `python run.py` command for `--pokemon-format gen9championsvgc2026regmdbo3`.
 
 ```sh
---neural-checkpoint ../openVGCengine/models/ckpt_75000.pt \
+--neural-checkpoint ../openVGCengine/models/ckpt_87000.pt \
 --neural-precision bf16 --neural-threads 4 --search-time-ms 5000
 ```
 

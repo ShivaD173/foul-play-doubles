@@ -29,6 +29,41 @@ def native():
     return pytest.importorskip("fp_neural")
 
 
+def test_neural_extensions_reject_stale_ability_ids(native, monkeypatch):
+    ve = pytest.importorskip("vgc_engine")
+    from fp.search.neural import check_neural_extensions
+
+    monkeypatch.setattr(native, "OBS_VERSION", ve.OBS_VERSION)
+    monkeypatch.setattr(native, "ABILITY_VOCAB", 319, raising=False)
+    for size in (319, 320):
+        monkeypatch.setattr(ve, "ABILITY_VOCAB", size)
+        with pytest.raises(RuntimeError, match="make neural"):
+            check_neural_extensions()
+
+
+def test_special_order_embedding_is_trained_or_legacy_empty(monkeypatch):
+    ve = pytest.importorskip("vgc_engine")
+    pytest.importorskip("vgc_trainer")
+    torch = pytest.importorskip("torch")
+    from fp.search.neural_model import _check_ability_weights
+
+    monkeypatch.setattr(ve, "ABILITY_VOCAB", 320)
+    weights = torch.arange(320).reshape(-1, 1)
+    ck = {"model": {"ability.weight": weights}}
+    _check_ability_weights(ck)
+    assert ck["model"]["ability.weight"] is weights
+
+    ck["model"]["ability.weight"] = weights[:319]
+    _check_ability_weights(ck)
+    legacy = ck["model"]["ability.weight"]
+    assert torch.equal(legacy[:319], weights[:319])
+    assert torch.equal(legacy[319], weights[0])
+
+    ck["model"]["ability.weight"] = weights[:318]
+    with pytest.raises(ValueError, match="ability vocabulary"):
+        _check_ability_weights(ck)
+
+
 def test_neural_options_for_live_and_offline_search():
     for live in (False, True):
         parser = argparse.ArgumentParser()
@@ -735,7 +770,7 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
     torch = pytest.importorskip("torch")
     from fp.search import neural
 
-    path = ROOT.parent / "openVGCengine/models/ckpt_75000.pt"
+    path = ROOT.parent / "openVGCengine/models/ckpt_87000.pt"
     if not path.exists():
         pytest.skip("release checkpoint not installed")
     monkeypatch.setattr(FoulPlayConfig, "neural_checkpoint", str(path))
@@ -830,7 +865,7 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
     if device == "mps" and not torch.backends.mps.is_available():
         pytest.skip("Apple MPS unavailable")
 
-    path = ROOT.parent / "openVGCengine/models/ckpt_75000.pt"
+    path = ROOT.parent / "openVGCengine/models/ckpt_87000.pt"
     if not path.exists():
         pytest.skip("release checkpoint not installed")
     batches = []

@@ -56,13 +56,7 @@ fn set(p: &Pokemon) -> Result<team::MonSet, String> {
         species,
         moves,
         item: id(1, p.item.to_string(), lookup::item)?,
-        // The M-C checkpoint predates Special Order. Use its empty token
-        // while keeping the actual Mega species, stats and boost stages.
-        ability: if p.ability == poke_engine::engine::abilities::Abilities::SPECIALORDER {
-            0
-        } else {
-            id(2, p.ability.to_string(), lookup::ability)?
-        },
+        ability: id(2, p.ability.to_string(), lookup::ability)?,
         nature: Nature::neutral(),
         stat_points: [0; 6],
         ivs: [31; 6],
@@ -202,10 +196,6 @@ fn update_mon(m: &mut Mon, p: &Pokemon, seen: bool) {
     .map(|v| v.max(0) as u16);
     for (i, j) in MOVES.iter().enumerate() {
         m.pp[i] = m.pp[i].min(p.moves[j].pp.max(0) as u8);
-    }
-    // build_mon substitutes the species default (Commander) for ID zero.
-    if p.ability == poke_engine::engine::abilities::Abilities::SPECIALORDER {
-        m.ability = 0;
     }
     m.mega.active = p.mega_evolved;
     m.status = match p.status {
@@ -487,7 +477,7 @@ mod tests {
     use poke_engine::state::{PokemonIndex, SideReference as S, SlotReference as L};
 
     #[test]
-    fn special_order_keeps_actual_mega_stats_and_stage_without_commander() {
+    fn mega_tatsugiri_projects_special_order_stats_and_stage() {
         use poke_engine::engine::abilities::Abilities;
         use poke_engine::engine::items::Items;
         use poke_engine::pokemon::PokemonName;
@@ -508,7 +498,10 @@ mod tests {
             .unwrap();
         let mon = &b.sides[0].mons[0];
         assert_eq!(mon.species, lookup::species("TATSUGIRICURLYMEGA").unwrap());
-        assert_eq!(mon.ability, 0);
+        assert_eq!(
+            mon.ability,
+            engine_data::abilities_table::ability_ids::SPECIALORDER
+        );
         assert_eq!(mon.stats[2], 187);
         assert_eq!(mon.boosts[2], 1);
         assert!(mon.mega.active);

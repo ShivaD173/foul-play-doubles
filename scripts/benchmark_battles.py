@@ -250,7 +250,7 @@ def parse_args():
     parser.set_defaults(
         neural_device="auto",
         neural_opp_widening=0.30,
-        neural_checkpoint=str(ROOT.parent / "openVGCengine/models/ckpt_75000.pt"),
+        neural_checkpoint=str(ROOT.parent / "openVGCengine/models/ckpt_87000.pt"),
     )
     args = parser.parse_args()
     if args.pairs < 1 or args.search_time_ms < 1 or args.neural_threads < 1:
@@ -273,7 +273,7 @@ def parse_args():
     if args.seed is None:
         args.seed = random.SystemRandom().getrandbits(32) if args.team_dir else 0
     if not Path(args.neural_checkpoint).is_file():
-        parser.error("Set --neural-checkpoint to the path to ckpt_75000.pt")
+        parser.error("Set --neural-checkpoint to the path to ckpt_87000.pt")
     if not shutil.which("node"):
         parser.error("Install Node.js 22.18+ to run the local Showdown referee")
     if not (args.showdown_sim / "index.js").is_file():

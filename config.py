@@ -138,7 +138,7 @@ def add_neural_options(parser, *, live):
     parser.add_argument(
         "--neural-checkpoint",
         required=not live,
-        help="Use openVGCengine priors and values in Champions post-preview MCTS",
+        help="Path to openVGCengine ckpt_87000.pt for Champions post-preview MCTS",
     )
     parser.add_argument(
         "--neural-device",

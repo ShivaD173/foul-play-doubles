@@ -20,7 +20,7 @@ Champions**. The earlier review used the wrong format for that finding.
 
 ### M-D coverage
 
-The M-D build recognizes all item IDs in the tested Champions dex. Some pre-existing items, including Eject Button, Quick Claw and Red Card, are visible to the model but still lack dedicated effect handlers in the simulator. Costar copies stat stages. Copying critical-hit volatiles is incomplete. The existing checkpoint sees Special Order's boost and Mega species with a blank ability ID.
+The M-D build recognizes all item IDs in the tested Champions dex. Some pre-existing items, including Eject Button, Quick Claw and Red Card, are visible to the model but still lack dedicated effect handlers in the simulator. Costar copies stat stages. Copying critical-hit volatiles is incomplete.
 
 ## Unfixed client issues
 

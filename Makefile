@@ -64,4 +64,4 @@ neural: prepare-engine
 	cd .build/poke-engine-doubles/poke-engine-py && maturin develop --release --locked --no-default-features --features poke-engine/mega
 	cd ../openVGCengine/crates/engine-py && maturin develop --release --locked
 	cd neural && maturin develop --release --locked
-	python -c "import poke_engine, fp_neural, vgc_engine"
+	python -c "from fp.search.neural import check_neural_extensions; check_neural_extensions()"

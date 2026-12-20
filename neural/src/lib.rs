@@ -345,6 +345,7 @@ fn search<'py>(
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SEARCH_API_VERSION", 11)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
+    m.add("ABILITY_VOCAB", engine_obs::ABILITY_VOCAB)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;
     Ok(())
 }
