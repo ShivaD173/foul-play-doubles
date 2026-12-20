@@ -50,7 +50,7 @@ def check_neural_extensions():
     # Both the 75k and 87k releases use observation version 6. Only the
     # latter includes Special Order, and the two extensions build separately.
     if (
-        getattr(fp_neural, "SEARCH_API_VERSION", 0) < 7
+        getattr(fp_neural, "SEARCH_API_VERSION", 0) < 11
         or getattr(fp_neural, "ABILITY_VOCAB", None) != ve.ABILITY_VOCAB
         or ve.ABILITY_VOCAB < 320
         or fp_neural.OBS_VERSION != ve.OBS_VERSION
@@ -106,9 +106,6 @@ def search(states, model, **budget):
     import fp_neural
     from fp.search.neural_model import Evaluator, InferenceCache
 
-    api_version = getattr(fp_neural, "SEARCH_API_VERSION", 0)
-    if budget.get("diagnostics") and api_version < 8:
-        raise RuntimeError("Rebuild with 'make neural' to enable benchmark diagnostics")
     # Plain prediction callbacks do not expose the model's intermediate tensors.
     cache = None
     if isinstance(model, Evaluator):
@@ -121,14 +118,6 @@ def search(states, model, **budget):
             {k: v for k, v in settings.items() if k != "cache_size" and v is not None}
         )
         budget.setdefault("batch_size", model.batch_size)
-    if api_version < 11:
-        # Older builds already have a fixed minimum of one.
-        if budget.pop("min_actions", 1) != 1 or budget.pop("root_min_actions", 1) != 1:
-            raise RuntimeError("Rebuild with 'make neural' to set minimum actions")
-    if api_version < 10 and any(key.startswith("root_") for key in budget):
-        raise RuntimeError(
-            "Rebuild with 'make neural' to enable root widening overrides"
-        )
     result = fp_neural.search(states, cache or model, **budget)
     result["inference_hits"] = cache.hits if cache is not None else 0
     if cache is not None:

@@ -83,7 +83,7 @@ python -c "import poke_engine, fp_neural, vgc_engine"
 
 Extract the [v0.3.6 model archive](https://github.com/HibikiDev/openVGCengine/releases/download/v0.3.6/openVGCengine-0.3.6-models-ckpt_87000.zip) into the sibling checkout. Only `../openVGCengine/models/ckpt_87000.pt` is needed. The tested file has SHA-256 `83e10e90a3000d18f3fdfbe7a23fb1ec9be8b017139a65c864e202235659e859`. The model and weights stay external to this repository.
 
-The loader rejects [older 75k weights](benchmarks/checkpoints.md) because
+The loader rejects older 75k weights because
 they lack a trained entry for Special Order. Both releases report observation
 version 6, so the build and model loader also check the ability vocabulary.
 
@@ -164,13 +164,6 @@ python -m fp.search.neural neural/opening.state \
 ```
 
 The fixture is a synthetic four-on-four opening. It measures single-state search and batching. The live client builds the opponent sample pool from the full team sheet. The command accepts a trusted post-preview state from the pinned Mega engine's `State.to_string()`. Use `--turn` for later turns. The JSON reports the Foul Play command pair, completed simulations, depth histogram indexed by completed turns, and timing. To replay a fixed traversal, pass `--search-time-ms 0 --iterations 512 --seed 0 --neural-batch-size 32`.
-
-### Action cap benchmark
-
-The [action cap benchmark](benchmarks/action-cap.md) counts positions where
-an action outside the neural top 8, 16, 24 or 32 reaches 75%, 80% or 85%
-of the visit leader. It includes 120 recorded positions and commands to
-compare normal widening with opening the root immediately.
 
 ### Virtual loss benchmark
 
@@ -287,9 +280,7 @@ allows up to eight replies.
 Use `--neural-min-actions 3 --neural-root-min-actions 1` to let both sides
 consider three pairs immediately below the root while keeping the root's
 original starting width. The search still selects one pair per side per
-simulation. Eligibility does not guarantee a visit. The
-[minimum action benchmark](benchmarks/action-cap.md#minimum-actions-below-the-root)
-compares throughput and depth at a fixed time budget.
+simulation. Eligibility does not guarantee a visit.
 
 Each root flag overrides just its corresponding setting. For example, to explore
 up to 32 actions per side on the current decision and 16 on subsequent decisions,
@@ -303,9 +294,7 @@ append these flags to the neural search command.
 
 The root is the first decision in a post-preview neural search. All children,
 including replacement decisions on the same turn, use the regular settings.
-Team preview and standard Foul Play search are unaffected. Use `--natural`
-with `scripts/benchmark_action_cap.py` to test the root exponents. Without it
-the audit opens the full root cap immediately.
+Team preview and standard Foul Play search are unaffected.
 
 With `--neural-virtual-loss 0.2`, five pending simulations through the same action count as one temporary zero-score visit for both the UCB average and exploration bonus. This applies independently to each side. For moves with no completed visits, the first-play estimate tapers to zero as the move's pending weight reaches one. If no sibling has completed a visit, the initial 0.5 estimate also tapers to zero over the first unit of total pending weight.
 
@@ -369,61 +358,3 @@ cargo test --release --locked --features mega --manifest-path .build/poke-engine
 ```
 
 The Rust parity test forces the same opening action pair in both engines and checks both sides' backed-up scores and visits using the upstream heuristic. A separate test reverses the root probabilities and checks the order and widening limits on both sides. Python tests exercise the client path, sampled teams and optional release checkpoint. Set `SHOWDOWN_SIM` to a locally built Showdown `dist/sim` directory to check the selected command pair against an offline Champions battle. The tests do not require a Showdown login.
-
-## Tighter widening on four configurations
-
-We compared the defaults above with `ed1f0c8` on the same four sampled teams from the open-team-sheet fixture, using five-second searches, batch 256, four CPU threads, a BF16 transformer and FP32 heads. The builds were warmed up and alternated for seeds 0, 1 and 2. Each column shows its median.
-
-| Settings | Simulations | Mean depth | At least two turns | At least three turns |
-|---|---:|---:|---:|---:|
-| Previous | 2,361 | 1.364 | 843 | 16 |
-| Current | 1,954 | 2.338 | 1,638 | 835 |
-
-Our root visits covered 10–11 distinct pairs with the new defaults and 47 with the previous settings. This was one opening on Linux CPU. It measures the combined effect of the settings and cannot establish which settings win more games.
-
-## Earlier comparison with root widening
-
-Both builds searched the same four sampled configurations from the open-team-sheet fixture. We used five-second budgets, batch 64, four CPU threads, a BF16 transformer and FP32 heads on an AMD EPYC 9V74. Each column shows the median of three warmed searches with seeds 0, 1 and 2. Search time includes root inference and excludes team sampling and model loading.
-
-| Shared tree | Simulations | Mean depth | Simulations completing at least two turns |
-|---|---:|---:|---:|
-| All root actions at `349e921` | 2,268 | 1.316 | 686 |
-| Neural root widening and corrected child visit counts | 2,119 | 1.455 | 948 |
-
-On this opening the updated search completed 38% more simulations of at least two turns and 7% fewer simulations overall. Both builds reached a maximum depth of three turns. These measurements cover one CPU position. They do not predict MPS throughput or win rate.
-
-## Earlier shared-tree timing check without root widening
-
-These are single five-second runs on an AMD EPYC 9V74, PyTorch 2.14 CPU, four threads, BF16 encoder and FP32 heads. Both builds were warmed up. We used the open-team-sheet fixture with fixed pools, five possible EV spreads drawn independently per living Pokémon and search seed 0. Timings exclude loading the model and constructing the pool. The four-team rows use the same four teams. The other rows cover all six possible reserve pairs. Results vary across runs and hardware.
-
-| Search | Teams | Batch limit | Simulations | Mean depth | Max depth |
-|---|---:|---:|---:|---:|---:|
-| Independent at `1c1b22a` | 4 | 64 | 2,935 | 1.19 | 4 |
-| Shared | 4 | 64 | 2,455 | 1.34 | 3 |
-| Shared | 6 | 64 | 2,719 | 1.23 | 3 |
-| Shared | 12 | 64 | 2,535 | 1.24 | 3 |
-| Shared | 18 | 32 | 2,453 | 1.20 | 3 |
-| Shared | 18 | 64 | 2,659 | 1.20 | 3 |
-| Shared | 18 | 128 | 2,730 | 1.17 | 3 |
-| Shared | 18 | 256 | 2,891 | 1.14 | 2 |
-| Shared | 18 | 512 | 2,878 | 1.11 | 2 |
-| Shared | 30 | 64 | 2,759 | 1.19 | 3 |
-
-In this opening, sharing four teams increased mean depth and reduced throughput. With 18 teams, batch 256 completed about 9% more simulations than batch 64, with a lower mean depth. This measures CPU search throughput only. Run the tuner locally for Apple Metal.
-
-In a separate 8,500-simulation run with 18 teams, batch 128 and seed 42, we replayed the previous cache replacement rule on the same 15,456 observation requests. The LRU avoided 3,564 encodings versus 2,404 with full clears. The search reused 4,737 decisions below the root and 3,352 concrete simulator branches.
-
-## Earlier independent-tree timing check
-
-We compared commit `a5fc4fe` with deferred ranking and the shortened final feed-forward pass on an AMD EPYC 9V74. Both builds used the same checkpoint, BF16 encoder, FP32 heads, PyTorch 2.14 CPU, four threads and a batch limit of 32. We warmed each build for 64 iterations, then alternated the order of the builds across three five-second searches. Timings exclude model loading and team sampling.
-
-| Position | Build | Iterations for seeds 0, 1, 2 | Median iterations | Median of mean depths | Maximum depth |
-|---|---|---|---:|---:|---:|
-| Synthetic opening | Previous | 2050, 2251, 2066 | 2066 | 1.29 | 4 |
-| Synthetic opening | Optimized | 2329, 2435, 2421 | 2421 | 1.32 | 4 |
-| Four team samples | Previous | 3136, 3175, 3179 | 3175 | 1.14 | 3 |
-| Four team samples | Optimized | 3514, 3510, 3637 | 3514 | 1.16 | 3 |
-
-The second position uses the open-team-sheet fixture in `tests/test_open_team_sheets.py` with four opponent samples prepared once with Python seed 62. Its counts are totals over four independent trees sharing one time budget. The two positions have different legal moves and cache hit rates. Compare builds within each position. Most simulations still reach only one completed turn. Additional simulations alone do not establish a win-rate gain.
-
-With a fixed budget of 1,024 iterations per position and seed 42, both builds returned identical root scores and visit counts on both sides. All leaf values matched. Across 26,294 joint probabilities the largest absolute difference was 6.11 × 10⁻⁷. All 595 rankings were unchanged. These checks cover the two fixtures above.

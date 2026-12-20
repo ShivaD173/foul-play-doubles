@@ -1,2 +1,0 @@
-position,team,foe,turn,legal,simulations,leader_rank,leader_visits,leader_action,min_visits_75,candidate_count,candidate_ranks,opponent_samples,candidates_past_8,best_visits_past_8,opp_samples_past_8,candidates_past_16,best_visits_past_16,opp_samples_past_16,candidates_past_24,best_visits_past_24,opp_samples_past_24,visits_by_rank
-g02-p2-t4,03,07,4,52,52000,1,31625,"switch rillaboom | fakeout,2,b",23719,1,1,,0,8325,,0,0,,0,0,,31625 155 80 2660 644 73 7886 16 312 8325 80 144 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0

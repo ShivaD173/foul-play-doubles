@@ -50,9 +50,9 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
 #[pyfunction]
 #[pyo3(signature=(
     states, evaluate, *, milliseconds=1000, iterations=0, batch_size=32, seed=0,
-    turn=1, seen=None, shared=true, schedule=None, our_widening=0.30,
+    turn=1, seen=None, schedule=None, our_widening=0.30,
     opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
-    diagnostics=false, benchmark_open_root=false, root_our_widening=None,
+    diagnostics=false, root_our_widening=None,
     root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -66,7 +66,6 @@ fn search<'py>(
     seed: u64,
     turn: u16,
     seen: Option<Vec<[u8; 2]>>,
-    shared: bool,
     schedule: Option<Vec<usize>>,
     our_widening: f64,
     opp_widening: f64,
@@ -74,7 +73,6 @@ fn search<'py>(
     virtual_loss: f64,
     cancelled: Option<&Bound<'py, PyAny>>,
     diagnostics: bool,
-    benchmark_open_root: bool,
     root_our_widening: Option<f64>,
     root_opp_widening: Option<f64>,
     root_max_actions: Option<usize>,
@@ -89,8 +87,6 @@ fn search<'py>(
     };
     if states.is_empty()
         || !(1..=512).contains(&batch_size)
-        || (!shared
-            && (batch_size < states.len() || (limit as usize) < states.len() || schedule.is_some()))
         || (milliseconds == 0 && iterations == 0)
         || limit > 25_000_000
         || schedule
@@ -141,7 +137,6 @@ fn search<'py>(
     let policy = SearchPolicy {
         root,
         descendants,
-        benchmark_open_root,
         virtual_loss: virtual_loss as f32,
     };
     let budget = Duration::from_millis(milliseconds - (milliseconds / 20).min(20));
@@ -155,9 +150,9 @@ fn search<'py>(
         );
     }
 
-    let combine = shared && worlds.len() > 1;
+    let combine = worlds.len() > 1;
     let forced = worlds.iter().all(World::only_action);
-    let root_batch = World::root_batch(&worlds, combine, forced).map_err(PyValueError::new_err)?;
+    let root_batch = World::root_batch(&worlds, forced).map_err(PyValueError::new_err)?;
     let mut rows = root_batch.players.len();
     let mut batches = usize::from(rows > 0);
     let now = Instant::now();
@@ -168,7 +163,7 @@ fn search<'py>(
         now.elapsed()
     };
     // The root pass only orders moves. Its value predictions earn no visits.
-    World::install_roots(&mut worlds, combine, &scores[rows..]);
+    World::install_roots(&mut worlds, &scores[rows..]);
     let mut order = schedule.unwrap_or_else(|| (0..worlds.len()).collect());
     let mut sampler = StdRng::seed_from_u64(seed ^ 0xb377cce5);
     let mut rng = StdRng::seed_from_u64(seed);
@@ -241,9 +236,7 @@ fn search<'py>(
                     continue;
                 }
                 Request::Terminal(value) => {
-                    if shared {
-                        walk.record_terminal(&mut finishes, value);
-                    }
+                    walk.record_terminal(&mut finishes, value);
                     value
                 }
                 Request::Value(i) => (scores[i].clamp(-1., 1.) + 1.) * 0.5,
@@ -259,46 +252,25 @@ fn search<'py>(
         py.check_signals()?;
     }
     drop(active);
-    let results = if combine {
-        vec![World::combined(&worlds)]
+    let root_result = if combine {
+        World::combined(&worlds)
     } else {
-        worlds.iter().map(World::result).collect::<Vec<_>>()
+        worlds[0].result()
     };
     let visits = depths.iter().sum::<u32>();
-    debug_assert_eq!(visits, results.iter().map(|r| r.0).sum::<u32>());
+    debug_assert_eq!(visits, root_result.0);
     let result = PyDict::new(py);
+    let ours = &root_result.1;
     result.set_item(
         "root_actions_visited",
-        results
-            .iter()
-            .map(|r| r.1.iter().filter(|a| a.2 > 0).count())
-            .collect::<Vec<_>>(),
+        vec![ours.iter().filter(|a| a.2 > 0).count()],
     )?;
-    if shared {
-        finishes.truncate(results[0].1.len());
-        result.set_item("root_finishes", finishes)?;
-    }
+    finishes.truncate(ours.len());
+    result.set_item("root_finishes", finishes)?;
     if let Some(stats) = stats {
         stats.report(&result, &worlds)?;
     }
-    if benchmark_open_root {
-        // Opponent rankings differ across samples. Aggregated command labels
-        // in the shared output would lose each private neural rank.
-        result.set_item(
-            "opponent_rank_visits",
-            worlds
-                .iter()
-                .map(|w| {
-                    w.result()
-                        .2
-                        .into_iter()
-                        .map(|row| row.2)
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>(),
-        )?;
-    }
-    result.set_item("worlds", results)?;
+    result.set_item("worlds", vec![root_result])?;
     result.set_item(
         "sample_visits",
         worlds.iter().map(World::visits).collect::<Vec<_>>(),
@@ -343,7 +315,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 11)?;
+    m.add("SEARCH_API_VERSION", 12)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add("ABILITY_VOCAB", engine_obs::ABILITY_VOCAB)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;

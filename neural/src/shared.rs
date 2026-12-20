@@ -25,7 +25,6 @@ pub struct Widening {
 pub struct SearchPolicy {
     pub root: Widening,
     pub descendants: Widening,
-    pub benchmark_open_root: bool,
     pub virtual_loss: f32,
 }
 
@@ -225,14 +224,14 @@ impl World {
 
     // Batch our public policy once and each distinct opponent policy once.
     // Use the engine's root-specific legal pairs, including forced switches.
-    pub fn root_batch(worlds: &[Self], combine: bool, forced: bool) -> Result<Batch, String> {
+    pub fn root_batch(worlds: &[Self], forced: bool) -> Result<Batch, String> {
         let first = &worlds[0];
-        let team = combine.then(|| first.start.sides[0].serialize());
+        let team = (worlds.len() > 1).then(|| first.start.sides[0].serialize());
         let ours = &first.root.options.get().unwrap().s1;
         let mut batch = Batch::default();
         for (i, world) in worlds.iter().enumerate() {
             let opts = world.root.options.get().unwrap();
-            let reuse = combine && i > 0;
+            let reuse = i > 0;
             if reuse
                 && (team.as_ref().unwrap() != &world.start.sides[0].serialize()
                     || !opts
@@ -260,10 +259,10 @@ impl World {
         Ok(batch)
     }
 
-    pub fn install_roots(worlds: &mut [Self], combine: bool, mut scores: &[f32]) {
+    pub fn install_roots(worlds: &mut [Self], mut scores: &[f32]) {
         // With a forced root there are no rankings, even for the opponent.
         let rank_opponent = !scores.is_empty();
-        let public = combine.then(|| Rc::new(Decision::default()));
+        let public = (worlds.len() > 1).then(|| Rc::new(Decision::default()));
         for world in worlds {
             // Before any walks start the world owns the only root reference.
             let opts = Arc::get_mut(&mut world.root)
@@ -282,7 +281,7 @@ impl World {
             if rank_opponent {
                 opts.s2 = ranked(&mut pairs(&opts.s2), &mut scores);
             }
-            world.shared = combine;
+            world.shared = public.is_some();
             world.bindings.get_mut().insert(
                 world.root.as_key(),
                 Rc::new(Binding {
@@ -659,13 +658,7 @@ impl<'a> Walk<'a> {
                           exponent: f64,
                           pending: u32,
                           counts: &PendingArms| {
-                // Offline cap audit: admit the entire prefix at the root so
-                // low ranks can compete even with small iteration budgets.
-                let k = if node.root && policy.benchmark_open_root {
-                    widening.max_actions.min(arms.len())
-                } else {
-                    widening.width(visits, arms.len(), exponent)
-                };
+                let k = widening.width(visits, arms.len(), exponent);
                 if k <= 1 {
                     return 0;
                 }
@@ -785,7 +778,6 @@ mod tests {
             SearchPolicy {
                 root: widening,
                 descendants: widening,
-                benchmark_open_root: false,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
             },
         )
@@ -837,6 +829,12 @@ mod tests {
             ..wider
         };
         assert_eq!(capped.width(0, 60, 0.30), 2);
+        let wide_root = Widening {
+            max_actions: 64,
+            ..policy
+        };
+        assert_eq!(wide_root.width(1024, 64, 0.50), 32);
+        assert_eq!(wide_root.width(1025, 64, 0.50), 33);
     }
 
     #[test]
@@ -874,8 +872,8 @@ mod tests {
     #[test]
     fn cancellation_releases_all_512_reservations() {
         let mut worlds = [fixture(), fixture()];
-        let batch = World::root_batch(&worlds, true, false).unwrap();
-        World::install_roots(&mut worlds, true, &vec![1.; batch.actions.len() / 5]);
+        let batch = World::root_batch(&worlds, false).unwrap();
+        World::install_roots(&mut worlds, &vec![1.; batch.actions.len() / 5]);
         let w = &worlds[0];
         let binding = w.bindings.borrow()[&w.root.as_key()].clone();
         let public = binding.public.as_ref().unwrap();

@@ -451,7 +451,9 @@ def test_shared_schedule_and_large_batches(native):
             result["worlds"]
             == run(batch_size=batch, iterations=1536, schedule=[0, 0, 1])["worlds"]
         )
-    assert [w[0] for w in run(iterations=100, shared=False)["worlds"]] == [50, 50]
+    default = run(iterations=100)
+    assert default["sample_visits"] == [50, 50]
+    assert [w[0] for w in default["worlds"]] == [100]
     for schedule in ([], [0, 2]):
         with pytest.raises(ValueError):
             run(iterations=3, schedule=schedule)
