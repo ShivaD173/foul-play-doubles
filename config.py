@@ -89,6 +89,7 @@ class NeuralSearchOptions:
     min_actions: int = 1
     root_min_actions: Optional[int] = None
     root_opp_exploration: float = 0.0
+    ucb_cap: int = 64
 
     @classmethod
     def from_args(cls, args):
@@ -114,6 +115,11 @@ def add_neural_options(parser, *, live):
         if value.isdecimal() and int(value) > 0:
             return int(value)
         raise argparse.ArgumentTypeError("expected a positive count")
+
+    def ucb_cap(value):
+        if value.isdecimal() and int(value) < 2**32:
+            return int(value)
+        raise argparse.ArgumentTypeError("expected a nonnegative 32-bit integer")
 
     if live:
         sampling = parser.add_mutually_exclusive_group()
@@ -208,6 +214,12 @@ def add_neural_options(parser, *, live):
         choices=range(1, 65),
         metavar="N",
         help="Root command pairs per side, 1 to 64 (defaults to --neural-max-actions)",
+    )
+    parser.add_argument(
+        "--neural-ucb-cap",
+        type=ucb_cap,
+        default=NeuralSearchOptions.ucb_cap,
+        help="Cap UCB smoothing visits for both sides at all depths (default %(default)s, 0 for uncapped)",
     )
     loss = parser.add_mutually_exclusive_group()
     if not live:

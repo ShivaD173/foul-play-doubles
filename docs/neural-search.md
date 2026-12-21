@@ -276,6 +276,7 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-root-opp-exploration` | 0 (off) | Fraction of root visits shared evenly across eligible opponent replies in each sampled team (0–1) |
 | `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-root-max-actions` | Inherit action cap | Maximum ranked command pairs per side at the current decision only (1–64) |
+| `--neural-ucb-cap` | 64 | Maximum smoothing visits in the UCB exploration bonus for both sides at all depths (0 for uncapped) |
 | `--neural-virtual-loss` | 1 | Temporary zero-score visit weight per in-flight walk (0–255, fractions allowed) |
 | `--neural-cache-size` | 16384 | Maximum exact neural observations per decision (positive integer) |
 
@@ -305,6 +306,14 @@ The root is the first decision in a post-preview neural search. All children,
 including replacement decisions on the same turn, use the regular settings.
 Team preview and standard Foul Play search are unaffected.
 
+At a node with `N` visits and `k` eligible actions, UCB adds
+`min(64, max(1, N / k))` to each action's visit count when computing its
+exploration bonus. With four eligible actions the cap starts to matter after
+256 visits. This lets the search reconsider rarely tried moves as the node
+gets more visits. The cap leaves actual visits, average rewards and the
+number of eligible actions unchanged. Use `--neural-ucb-cap 0` to restore
+uncapped smoothing. The opponent exploration quota below is independent.
+
 With `--neural-root-opp-exploration 0.10`, a team with 10,000 root visits and
 four eligible replies targets at least 250 visits per reply. Normal UCB visits
 count toward this target. The search picks the least visited reply when one
@@ -322,7 +331,7 @@ The following flags reproduce the previous search settings.
 
 ```sh
 --neural-our-widening 0.5 --neural-opp-widening 0.5 --neural-max-actions 64 \
---neural-virtual-loss 3 --neural-cache-size 4096
+--neural-ucb-cap 0 --neural-virtual-loss 3 --neural-cache-size 4096
 ```
 
 ## Use with the client
@@ -358,7 +367,7 @@ of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/3c227c79a3dbe0c26b5b0b302bbe3de225673317/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions. The engine still selects with its first-play urgency and UCB, samples weighted branches, and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/3c227c79a3dbe0c26b5b0b302bbe3de225673317/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with configurable smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

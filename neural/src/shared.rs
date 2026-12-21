@@ -26,6 +26,7 @@ pub struct SearchPolicy {
     pub root: Widening,
     pub descendants: Widening,
     pub virtual_loss: f32,
+    pub ucb_cap: f32,
     pub root_opp_exploration: f64,
 }
 
@@ -74,9 +75,9 @@ impl PendingArms {
         choice
     }
 
-    // Same smoothed UCB and tie order as Node::maximize_ucb_for_side.
+    // Keep Node::maximize_ucb_for_side's first-play urgency and tie order.
     // Only moves inside the widened prefix participate in first-play urgency.
-    fn select(&self, arms: &[MoveNode], parent_visits: u32, loss: f32) -> usize {
+    fn select(&self, arms: &[MoveNode], parent_visits: u32, loss: f32, cap: f32) -> usize {
         let counts = self.0.borrow();
         let mut completed = 0u32;
         let mut score = 0.0;
@@ -92,7 +93,9 @@ impl PendingArms {
         } else {
             (score / (completed as f32 + weight) - FPU_REDUCTION).max(0.0)
         };
-        let v_min = (parent_visits as f32 / arms.len() as f32).max(1.0);
+        // Limit smoothing so a rarely tried move's bonus can recover as the
+        // parent accumulates visits. This never changes Q or recorded visits.
+        let v_min = (parent_visits as f32 / arms.len() as f32).clamp(1.0, cap);
         let two_log_n = 2.0 * (parent_visits as f32).ln();
         let mut best = 0;
         let mut best_ucb = f32::NEG_INFINITY;
@@ -651,22 +654,20 @@ impl<'a> Walk<'a> {
                 binding
             };
 
-            // Use the engine's original FPU and UCB on each side,
-            // with separate parent counts for public and private decisions.
+            // Use separate parent counts for public and private decisions.
             let opts = node.options.get().unwrap();
             // Upstream counts this walk on entry to a child. The adapter
             // reserves the outgoing edge only after choosing the moves.
             let entered = u32::from(!node.root);
             let private_n =
                 node.times_visited.load(Ordering::Relaxed) + binding.pending.get() + entered;
-            let (ours, our_n, our_pending, our_counts) = match &binding.public {
+            let (ours, our_n, our_counts) = match &binding.public {
                 Some(d) => (
                     d.arms.get().unwrap(),
                     d.visits.get() + d.pending.get() + entered,
-                    d.pending.get(),
                     &d.ours,
                 ),
-                None => (&opts.s1, private_n, binding.pending.get(), &binding.ours),
+                None => (&opts.s1, private_n, &binding.ours),
             };
             let policy = &self.world.policy;
             let widening = if node.root {
@@ -677,7 +678,6 @@ impl<'a> Walk<'a> {
             let select = |arms: &[MoveNode],
                           visits: u32,
                           exponent: f64,
-                          pending: u32,
                           counts: &PendingArms,
                           exploration: f64| {
                 let k = widening.width(visits, arms.len(), exponent);
@@ -690,29 +690,20 @@ impl<'a> Walk<'a> {
                         return i;
                     }
                 }
-                if pending == 0 || policy.virtual_loss == 0.0 {
-                    // Use the upstream root selector on our ranked prefix to
-                    // avoid applying the engine's widening a second time.
-                    self.world
-                        .root
-                        .maximize_ucb_for_side(&arms[..k], visits.max(1))
-                } else {
-                    counts.select(&arms[..k], visits.max(1), policy.virtual_loss)
-                }
+                // Apply the same smoothing even on the first walk in a batch
+                // and when virtual loss is disabled.
+                counts.select(
+                    &arms[..k],
+                    visits.max(1),
+                    policy.virtual_loss,
+                    policy.ucb_cap,
+                )
             };
-            let i = select(
-                ours,
-                our_n,
-                widening.our_widening,
-                our_pending,
-                our_counts,
-                0.0,
-            );
+            let i = select(ours, our_n, widening.our_widening, our_counts, 0.0);
             let j = select(
                 &opts.s2,
                 private_n,
                 widening.opp_widening,
-                binding.pending.get(),
                 &binding.theirs,
                 if node.root {
                     policy.root_opp_exploration
@@ -819,6 +810,7 @@ mod tests {
                 root: widening,
                 descendants: widening,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
+                ucb_cap: f32::INFINITY,
                 root_opp_exploration: 0.0,
             },
         )
@@ -900,6 +892,26 @@ mod tests {
     }
 
     #[test]
+    fn cap_revisits_a_neglected_move_with_or_without_pending_walks() {
+        let world = fixture();
+        let arms = &world.root.options.get().unwrap().s2[..2];
+        let pending = PendingArms::default();
+        for _ in 0..4093 {
+            arms[0].add_result(0.25);
+        }
+        for _ in 0..3 {
+            arms[1].add_result(0.0);
+        }
+        // The three losses initially make the second move look hopeless.
+        // At 4096 parent visits the capped bonus makes it worth retrying.
+        assert_eq!(pending.select(arms, 4096, 0.0, f32::INFINITY), 0);
+        assert_eq!(pending.select(arms, 4096, 0.0, 64.0), 1);
+        pending.reserve(1);
+        assert_eq!(pending.select(arms, 4097, 0.05, 64.0), 1);
+        assert_eq!(arms[1].visits.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
     fn fractional_weight_changes_selection_without_changing_results() {
         let world = fixture();
         let arms = &world.root.options.get().unwrap().s1[..2];
@@ -912,8 +924,8 @@ mod tests {
             pending.reserve(0);
         }
         // Q for the first move drops from 14/22 to 14/24, crossing 0.6.
-        assert_eq!(pending.select(arms, 50, 0.2), 0);
-        assert_eq!(pending.select(arms, 50, 0.4), 1);
+        assert_eq!(pending.select(arms, 50, 0.2, 64.0), 0);
+        assert_eq!(pending.select(arms, 50, 0.4, 64.0), 1);
         assert_eq!(arms[0].visits.load(Ordering::Relaxed), 20);
     }
 
@@ -926,9 +938,9 @@ mod tests {
             arms[1].add_result(0.7);
         }
         pending.reserve(0);
-        assert_eq!(pending.select(arms, 11, 0.0), 0);
-        assert_eq!(pending.select(arms, 11, 0.01), 0);
-        assert_eq!(pending.select(arms, 11, 1.0), 1);
+        assert_eq!(pending.select(arms, 11, 0.0, 64.0), 0);
+        assert_eq!(pending.select(arms, 11, 0.01, 64.0), 0);
+        assert_eq!(pending.select(arms, 11, 1.0, 64.0), 1);
     }
 
     #[test]

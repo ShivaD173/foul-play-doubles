@@ -54,7 +54,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
     opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
     diagnostics=false, root_our_widening=None,
     root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None,
-    root_opp_exploration=0.0
+    root_opp_exploration=0.0, ucb_cap=64
 ))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
@@ -80,6 +80,7 @@ fn search<'py>(
     min_actions: usize,
     root_min_actions: Option<usize>,
     root_opp_exploration: f64,
+    ucb_cap: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -142,6 +143,11 @@ fn search<'py>(
         ));
     }
     let policy = SearchPolicy {
+        ucb_cap: if ucb_cap == 0 {
+            f32::INFINITY
+        } else {
+            ucb_cap as f32
+        },
         root_opp_exploration,
         root,
         descendants,
@@ -323,7 +329,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 13)?;
+    m.add("SEARCH_API_VERSION", 14)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add("ABILITY_VOCAB", engine_obs::ABILITY_VOCAB)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;

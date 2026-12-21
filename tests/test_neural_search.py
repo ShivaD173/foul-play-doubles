@@ -128,7 +128,14 @@ def test_neural_options_for_live_and_offline_search():
             )
         )
         assert (floors.min_actions, floors.root_min_actions) == (3, 1)
+        assert floors.ucb_cap == 64
+        for cap in (0, 32):
+            args = parser.parse_args([*root, "--neural-ucb-cap", str(cap)])
+            assert NeuralSearchOptions.from_args(args).ucb_cap == cap
         for option, bad in [
+            ("ucb-cap", "-1"),
+            ("ucb-cap", "0.5"),
+            ("ucb-cap", str(2**32)),
             ("our-widening", "nan"),
             ("opp-widening", "1.1"),
             ("our-widening", "-0.1"),
@@ -317,6 +324,9 @@ def test_configurable_widening_and_virtual_loss(native):
         return counts, (result["worlds"], result["depth_counts"])
 
     counts, default = run()
+    assert default == run(ucb_cap=64)[1]
+    assert run(ucb_cap=0) == run(ucb_cap=512)
+    assert run(ucb_cap=1) != run(ucb_cap=0)
     assert default == run(root_opp_exploration=0)[1]
     assert run(root_max_actions=1, root_opp_exploration=1) == run(root_max_actions=1)
     assert 1 < counts[0] <= 7 and 1 < counts[1] <= 5
@@ -1018,6 +1028,7 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert report["root_our_widening"] == 0
         assert report["root_opp_widening"] == 0.4
         assert report["root_opp_exploration"] == 0.10
+        assert report["ucb_cap"] == 64
         assert report["root_actions_visited"] == [1]
         assert set(moves_seen) == {device}
         assert {d for d, _ in batches_seen} == {device}
