@@ -27,6 +27,9 @@ pub struct SearchPolicy {
     pub descendants: Widening,
     pub virtual_loss: f32,
     pub ucb_cap: f32,
+    pub min_visits: u32,
+    pub visit_divisor: u32,
+    pub crit_delay: Option<u32>,
     pub root_opp_exploration: f64,
 }
 
@@ -70,6 +73,30 @@ impl PendingArms {
             if slot < lowest {
                 lowest = slot;
                 choice = Some(i);
+            }
+        }
+        choice
+    }
+
+    // Treat each reservation as one selection, independent of virtual loss.
+    // Reservoir sampling breaks ties uniformly without allocating a list.
+    fn below_floor(&self, arms: &[MoveNode], floor: u32, rng: &mut StdRng) -> Option<usize> {
+        let pending = self.0.borrow();
+        let mut lowest = floor;
+        let mut choice = None;
+        let mut ties = 0u32;
+        for (i, arm) in arms.iter().enumerate() {
+            let visits = arm.visits.load(Ordering::Relaxed)
+                + u32::from(pending.get(i).copied().unwrap_or(0));
+            if visits < lowest {
+                lowest = visits;
+                choice = Some(i);
+                ties = 1;
+            } else if visits == lowest && visits < floor {
+                ties += 1;
+                if rng.random_range(0..ties) == 0 {
+                    choice = Some(i);
+                }
             }
         }
         choice
@@ -227,6 +254,14 @@ impl Drop for Step<'_> {
     }
 }
 
+// Each concrete team owns its transitions. A later branch is installed once,
+// keeping the initial nodes alive for walks still awaiting batched inference.
+struct Transition {
+    initial: SharedBranch,
+    selections: u32,
+    with_crits: Option<Box<SharedBranch>>,
+}
+
 pub struct World {
     policy: SearchPolicy,
     shared: bool,
@@ -235,7 +270,8 @@ pub struct World {
     pub merges: Cell<usize>,
     pub coalesced: Cell<usize>,
     root: Arc<Node>,
-    children: ChildMap,
+    children: RefCell<HashMap<(usize, usize, usize), Transition>>,
+    pub crit_rebuilds: Cell<usize>,
     start: State,
     adapter: Adapter,
     trace: Trace,
@@ -354,7 +390,55 @@ impl World {
         self.root.times_visited.load(Ordering::Relaxed)
     }
     pub fn transitions(&self) -> usize {
-        self.children.len()
+        self.children.borrow().len() + self.crit_rebuilds.get()
+    }
+
+    fn transition(
+        &self,
+        node: &Node,
+        state: &mut State,
+        (i, j): (usize, usize),
+        parent_is_root: bool,
+        rng: &mut StdRng,
+    ) -> Option<(&Node, bool)> {
+        use std::collections::hash_map::Entry;
+        let delay = self.policy.crit_delay;
+        let mut cache = self.children.borrow_mut();
+        let mut fresh = false;
+        let entry = match cache.entry((node.as_key(), i, j)) {
+            Entry::Vacant(slot) => {
+                let initial =
+                    node.generate_branch(state, i, j, parent_is_root, delay == Some(0))?;
+                fresh = true;
+                slot.insert(Transition {
+                    initial,
+                    selections: 0,
+                    with_crits: None,
+                })
+            }
+            Entry::Occupied(slot) => slot.into_mut(),
+        };
+        let branch = match delay {
+            Some(n) if n > 0 && entry.selections >= n => {
+                if entry.with_crits.is_none() {
+                    let branch = node.generate_branch(state, i, j, parent_is_root, true)?;
+                    entry.with_crits = Some(Box::new(branch));
+                    self.crit_rebuilds.set(self.crit_rebuilds.get() + 1);
+                    fresh = true;
+                }
+                entry.with_crits.as_deref().unwrap()
+            }
+            _ => {
+                entry.selections += 1;
+                &entry.initial
+            }
+        };
+        if !fresh {
+            self.hits.set(self.hits.get() + 1);
+        }
+        // SAFETY: sampled nodes live in stable Arc slices. The cache only
+        // grows, and both slices remain owned by this World for its lifetime.
+        Some((unsafe { &*branch.sample(rng) }, fresh))
     }
 
     pub fn new(
@@ -398,7 +482,8 @@ impl World {
             merges: Cell::new(0),
             coalesced: Cell::new(0),
             root,
-            children: ChildMap::new(),
+            children: RefCell::new(HashMap::new()),
+            crit_rebuilds: Cell::new(0),
             start: state,
             adapter,
             trace,
@@ -675,11 +760,11 @@ impl<'a> Walk<'a> {
             } else {
                 &policy.descendants
             };
-            let select = |arms: &[MoveNode],
-                          visits: u32,
-                          exponent: f64,
-                          counts: &PendingArms,
-                          exploration: f64| {
+            let mut select = |arms: &[MoveNode],
+                              visits: u32,
+                              exponent: f64,
+                              counts: &PendingArms,
+                              exploration: f64| {
                 let k = widening.width(visits, arms.len(), exponent);
                 if k <= 1 {
                     return 0;
@@ -688,6 +773,14 @@ impl<'a> Walk<'a> {
                     let quota = (exploration * f64::from(visits + 1)) as u32;
                     if let Some(i) = counts.underexplored(&arms[..k], quota) {
                         return i;
+                    }
+                }
+                if policy.min_visits > 0 {
+                    let floor = (visits / k as u32 / policy.visit_divisor).min(policy.min_visits);
+                    if floor > 0 {
+                        if let Some(i) = counts.below_floor(&arms[..k], floor, rng) {
+                            return i;
+                        }
                     }
                 }
                 // Apply the same smoothing even on the first walk in a batch
@@ -711,23 +804,12 @@ impl<'a> Walk<'a> {
                     0.0
                 },
             );
-            let children = &self.world.children;
-            let existing = children.get(&(node.as_key(), i, j)).map(|b| b.sample(rng));
-            let child = match existing {
-                Some(ptr) => {
-                    self.world.hits.set(self.world.hits.get() + 1);
-                    ptr
-                }
-                None => {
-                    match node.expand(&mut self.state, i, j, self.path.len() == 1, rng, children) {
-                        Some(ptr) => ptr,
-                        None => return self.value(batch),
-                    }
-                }
+            let Some((child, new_branch)) =
+                self.world
+                    .transition(node, &mut self.state, (i, j), self.path.len() == 1, rng)
+            else {
+                return self.value(batch);
             };
-            // SAFETY: every branch is owned for the lifetime of World. No
-            // entries are removed or replaced while walks borrow the world.
-            let child = unsafe { &*child };
             let step = Step {
                 parent: node,
                 binding,
@@ -746,7 +828,7 @@ impl<'a> Walk<'a> {
             self.state.apply_instructions(&ins.instruction_list);
             self.trace.faints(&self.state, &ins.instruction_list);
             self.node = child;
-            fresh = existing.is_none();
+            fresh = new_branch;
             if fresh && !self.world.shared {
                 return self.value(batch);
             }
@@ -811,6 +893,9 @@ mod tests {
                 descendants: widening,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
                 ucb_cap: f32::INFINITY,
+                min_visits: 0,
+                visit_divisor: 32,
+                crit_delay: None,
                 root_opp_exploration: 0.0,
             },
         )
@@ -1003,6 +1088,7 @@ mod tests {
         let mut moves = MoveOptions::new();
         let mut rng = StdRng::seed_from_u64(42);
         let mut replay = rng.clone();
+        let children = ChildMap::new();
         let base = evaluate(&state);
         let mut rankings = 0;
         for _ in 0..512 {
@@ -1011,7 +1097,7 @@ mod tests {
                 &mut state,
                 base,
                 &mut rng,
-                &reference.children,
+                &children,
                 &mut path,
                 &mut moves,
             );

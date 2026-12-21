@@ -54,8 +54,10 @@ it keeps the current pool. Debug logs show the rejected spreads and rolls.
 
 When the simulator branches on damage, rolls that equal the target's HP count
 as KOs. The search combines outcomes to limit branching and uses the truncated
-mean for surviving hits. It retains the engine's existing critical-hit rates
-and multi-hit approximations. To check the Grassy Glide, Hyper Voice and
+mean for surviving hits. Ordinary critical hits are disabled by default.
+The optional delay below
+changes their rate where damage branches are generated. The engine retains
+its multi-hit approximations. To check the Grassy Glide, Hyper Voice and
 Moonblast fixtures against Showdown, set `SHOWDOWN_MD_SIM` as above and run
 `python -m pytest -q tests/test_damage_rolls.py`.
 
@@ -277,6 +279,9 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-root-max-actions` | Inherit action cap | Maximum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-ucb-cap` | 64 | Maximum smoothing visits in the UCB exploration bonus for both sides at all depths (0 for uncapped) |
+| `--neural-min-visits` | 0 (off) | Upper limit on the adaptive visit target for each eligible action on both sides |
+| `--neural-visit-divisor` | 32 | Positive divisor controlling how quickly the target grows |
+| `--neural-crit-delay` | Omitted (off) | Number of selections per joint matchup before ordinary crits become eligible (0 for immediate) |
 | `--neural-virtual-loss` | 1 | Temporary zero-score visit weight per in-flight walk (0–255, fractions allowed) |
 | `--neural-cache-size` | 16384 | Maximum exact neural observations per decision (positive integer) |
 
@@ -322,6 +327,37 @@ counts once, even with fractional or zero virtual loss. Newly eligible replies
 may still be catching up when the search ends. The target applies to each
 opponent reply across all our actions, so individual matchups can still be
 rare. This uses existing visit counters and requires no extra model pass.
+
+### Adaptive visits and ordinary critical hits
+
+The experimental settings below apply to neural turn search in both coach
+and play modes. Use the same options for offline search and battle benchmarks.
+
+```sh
+--neural-ucb-cap 0 --neural-root-opp-exploration 0.10 \
+--neural-min-visits 16 --neural-visit-divisor 32 --neural-crit-delay 8
+```
+
+Each side independently targets `min(16, floor(N / (32 * k)))` visits per
+eligible action at every decision. For example, four eligible actions at
+512 visits target four visits each. The root opponent quota runs first.
+The search then selects the least visited eligible action below its target,
+breaking ties randomly, and resumes UCB when all targets are met. In-flight
+walks count once toward both targets. The search budget can expire before
+an action catches up. UCB can continue selecting an action beyond 16 visits.
+
+The crit delay counts selections, including pending walks, for the combination
+of our command pair and the opponent's command pair at one concrete node in
+one sampled team. The first eight selections use the default simulator.
+On selection nine the search caches a second branch with the ordinary
+1/24 crit rate enabled for both sides. The first branch stays valid for
+pending walks and previous scores remain in the averages. This can happen
+within a single inference batch. The delay leaves boosted crit rates,
+immunities, damage branching limits and outcome pruning unchanged.
+The offline JSON field `crit_rebuilds` counts these additional branches.
+They also count toward `transition_misses`.
+
+### Virtual loss
 
 With `--neural-virtual-loss 0.2`, five pending simulations through the same action count as one temporary zero-score visit for both the UCB average and exploration bonus. This applies independently to each side. For moves with no completed visits, the first-play estimate tapers to zero as the move's pending weight reaches one. If no sibling has completed a visit, the initial 0.5 estimate also tapers to zero over the first unit of total pending weight.
 
@@ -384,7 +420,7 @@ of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/d60f53ba877c9e9b33ad269963d3a78933e8b1ea/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with configurable smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/f7c441f5550b2b3709600461a3e262c487ff4d81/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with configurable smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

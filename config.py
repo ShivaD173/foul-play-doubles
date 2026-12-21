@@ -90,6 +90,9 @@ class NeuralSearchOptions:
     root_min_actions: Optional[int] = None
     root_opp_exploration: float = 0.0
     ucb_cap: int = 64
+    min_visits: int = 0
+    visit_divisor: int = 32
+    crit_delay: Optional[int] = None
 
     @classmethod
     def from_args(cls, args):
@@ -116,10 +119,16 @@ def add_neural_options(parser, *, live):
             return int(value)
         raise argparse.ArgumentTypeError("expected a positive count")
 
-    def ucb_cap(value):
+    def unsigned_count(value):
         if value.isdecimal() and int(value) < 2**32:
             return int(value)
         raise argparse.ArgumentTypeError("expected a nonnegative 32-bit integer")
+
+    def visit_divisor(value):
+        count = unsigned_count(value)
+        if count == 0:
+            raise argparse.ArgumentTypeError("expected a positive visit divisor")
+        return count
 
     if live:
         sampling = parser.add_mutually_exclusive_group()
@@ -217,9 +226,26 @@ def add_neural_options(parser, *, live):
     )
     parser.add_argument(
         "--neural-ucb-cap",
-        type=ucb_cap,
+        type=unsigned_count,
         default=NeuralSearchOptions.ucb_cap,
         help="Cap UCB smoothing visits for both sides at all depths (default %(default)s, 0 for uncapped)",
+    )
+    parser.add_argument(
+        "--neural-min-visits",
+        type=unsigned_count,
+        default=NeuralSearchOptions.min_visits,
+        help="Maximum adaptive visit floor per eligible action on each side (0 disables it)",
+    )
+    parser.add_argument(
+        "--neural-visit-divisor",
+        type=visit_divisor,
+        default=NeuralSearchOptions.visit_divisor,
+        help="Divide visits per eligible action by this value to set the floor (default %(default)s)",
+    )
+    parser.add_argument(
+        "--neural-crit-delay",
+        type=unsigned_count,
+        help="Skip ordinary crits for the first N selections of each matchup (0 for immediate, omit to disable)",
     )
     loss = parser.add_mutually_exclusive_group()
     if not live:

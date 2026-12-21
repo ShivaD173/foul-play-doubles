@@ -129,10 +129,37 @@ def test_neural_options_for_live_and_offline_search():
         )
         assert (floors.min_actions, floors.root_min_actions) == (3, 1)
         assert floors.ucb_cap == 64
+        assert (floors.min_visits, floors.visit_divisor, floors.crit_delay) == (
+            0,
+            32,
+            None,
+        )
+        for delay in (0, 8):
+            flags = [
+                *root,
+                "--neural-min-visits",
+                "16",
+                "--neural-visit-divisor",
+                "24",
+                "--neural-crit-delay",
+                str(delay),
+            ]
+            settings = NeuralSearchOptions.from_args(parser.parse_args(flags))
+            assert (
+                settings.min_visits,
+                settings.visit_divisor,
+                settings.crit_delay,
+            ) == (16, 24, delay)
         for cap in (0, 32):
             args = parser.parse_args([*root, "--neural-ucb-cap", str(cap)])
             assert NeuralSearchOptions.from_args(args).ucb_cap == cap
         for option, bad in [
+            ("min-visits", "-1"),
+            ("min-visits", "1.5"),
+            ("visit-divisor", "0"),
+            ("visit-divisor", str(2**32)),
+            ("crit-delay", "-1"),
+            ("crit-delay", "1.5"),
             ("ucb-cap", "-1"),
             ("ucb-cap", "0.5"),
             ("ucb-cap", str(2**32)),
@@ -325,6 +352,8 @@ def test_configurable_widening_and_virtual_loss(native):
 
     counts, default = run()
     assert default == run(ucb_cap=64)[1]
+    assert default == run(min_visits=0, crit_delay=None)[1]
+    assert default == run(crit_delay=512)[1]
     assert run(ucb_cap=0) == run(ucb_cap=512)
     assert run(ucb_cap=1) != run(ucb_cap=0)
     assert default == run(root_opp_exploration=0)[1]
@@ -368,6 +397,7 @@ def test_configurable_widening_and_virtual_loss(native):
     assert fractional == run(virtual_loss=0.2)[1]
     assert run(max_actions=1, virtual_loss=255)[0] == (1, 1)
     for invalid in (
+        dict(visit_divisor=0),
         dict(our_widening=float("nan")),
         dict(opp_widening=1.1),
         dict(max_actions=0),
@@ -423,6 +453,57 @@ def test_root_opponent_quota_counts_inflight_visits_per_sample(
     assert result["sample_visits"] == [300, 100]
     assert sum(a[2] > 0 for a in ours) == 1
     assert sorted(a[2] for a in theirs if a[2]) == expected
+
+
+def test_adaptive_floor_counts_pending_selections_on_both_sides(native):
+    import numpy as np
+
+    def predict(*args):
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    # One batch, no virtual loss. UCB alone always selects the first arm.
+    def run(divisor):
+        r = native.search(
+            [OPENING],
+            predict,
+            iterations=400,
+            milliseconds=0,
+            batch_size=512,
+            virtual_loss=0,
+            ucb_cap=0,
+            root_min_actions=4,
+            root_max_actions=4,
+            min_visits=16,
+            visit_divisor=divisor,
+        )
+        return [sorted(n for _, _, n in side if n) for side in r["worlds"][0][1:]]
+
+    assert run(32) == [[3, 3, 3, 391]] * 2
+    assert run(1) == [[16, 16, 16, 352]] * 2
+
+
+def test_crit_delay_counts_joint_selections_per_team(native):
+    import numpy as np
+
+    def predict(*args):
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    def run(iterations, delay):
+        return native.search(
+            [OPENING, OPENING],
+            predict,
+            iterations=iterations,
+            milliseconds=0,
+            batch_size=512,
+            root_max_actions=1,
+            crit_delay=delay,
+        )
+
+    assert run(16, 8)["crit_rebuilds"] == 0
+    assert run(17, 8)["crit_rebuilds"] == 1
+    assert run(18, 8)["crit_rebuilds"] == 2
+    for delay in (0, None):
+        assert run(18, delay)["crit_rebuilds"] == 0
 
 
 def test_diagnostics_match_exact_leaf_inputs_and_leave_search_unchanged(native):
@@ -1017,6 +1098,9 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
             root_min_actions=1,
             root_our_widening=0,
             root_opp_exploration=0.10,
+            min_visits=16,
+            visit_divisor=32,
+            crit_delay=8,
             opp_widening=0.4,
         )
         assert report["simulations"] == 64
@@ -1029,6 +1113,10 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert report["root_opp_widening"] == 0.4
         assert report["root_opp_exploration"] == 0.10
         assert report["ucb_cap"] == 64
+        assert report["min_visits"] == 16
+        assert report["visit_divisor"] == 32
+        assert report["crit_delay"] == 8
+        assert report["crit_rebuilds"] > 0
         assert report["root_actions_visited"] == [1]
         assert set(moves_seen) == {device}
         assert {d for d, _ in batches_seen} == {device}

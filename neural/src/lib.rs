@@ -54,7 +54,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
     opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
     diagnostics=false, root_our_widening=None,
     root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None,
-    root_opp_exploration=0.0, ucb_cap=64
+    root_opp_exploration=0.0, ucb_cap=64, min_visits=0, visit_divisor=32, crit_delay=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
@@ -81,6 +81,9 @@ fn search<'py>(
     root_min_actions: Option<usize>,
     root_opp_exploration: f64,
     ucb_cap: u32,
+    min_visits: u32,
+    visit_divisor: u32,
+    crit_delay: Option<u32>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -142,7 +145,13 @@ fn search<'py>(
             "root_opp_exploration must be between 0 and 1",
         ));
     }
+    if visit_divisor == 0 {
+        return Err(PyValueError::new_err("visit_divisor must be positive"));
+    }
     let policy = SearchPolicy {
+        min_visits,
+        visit_divisor,
+        crit_delay,
         ucb_cap: if ucb_cap == 0 {
             f32::INFINITY
         } else {
@@ -305,6 +314,10 @@ fn search<'py>(
         "coalesced_rankings",
         worlds.iter().map(|w| w.coalesced.get()).sum::<usize>(),
     )?;
+    result.set_item(
+        "crit_rebuilds",
+        worlds.iter().map(|w| w.crit_rebuilds.get()).sum::<usize>(),
+    )?;
     result.set_item("simulations", visits)?;
     result.set_item("depth_counts", depths)?;
     result.set_item(
@@ -329,7 +342,7 @@ fn search<'py>(
 
 #[pymodule]
 fn fp_neural(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEARCH_API_VERSION", 14)?;
+    m.add("SEARCH_API_VERSION", 15)?;
     m.add("OBS_VERSION", engine_obs::OBS_VERSION)?;
     m.add("ABILITY_VOCAB", engine_obs::ABILITY_VOCAB)?;
     m.add_function(wrap_pyfunction!(search, m)?)?;

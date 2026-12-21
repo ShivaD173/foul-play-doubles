@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 engine=../poke-engine-doubles
-rev=d60f53ba877c9e9b33ad269963d3a78933e8b1ea
+rev=f7c441f5550b2b3709600461a3e262c487ff4d81
 if ! git -C "$engine" cat-file -e "$rev^{commit}" 2>/dev/null; then
     echo "Missing poke-engine-doubles commit $rev. Run git -C $engine fetch origin main before rebuilding." >&2
     exit 1
