@@ -440,8 +440,8 @@ def search_team_preview(battle, *, stop=None):
         logger.log(TRACE, "Team preview state %s: %s", index, state)
         jobs.append((state, tp_filter, chance))
 
-    results = _run_preview_jobs(jobs, deadline, FoulPlayConfig.search_time_ms)
-    if stop is not None and stop.poll():
+    results = _run_preview_jobs(jobs, deadline, FoulPlayConfig.search_time_ms, stop)
+    if results is None or (stop is not None and stop.poll()):
         return None
     for result, _, index in results:
         log_root_actions(result, index)
@@ -457,19 +457,22 @@ def _preview_worker(sender, state, budget_ms, index, tp_filter, deadline):
     # ProcessPoolExecutor only delivers a return value after Rust drops the
     # entire tree. Send cumulative results directly while the tree is alive.
     def publish(result, finished):
-        try:
-            sender.send((result, finished))
-        except BrokenPipeError:
-            # The parent already used the latest snapshot at its deadline.
-            pass
+        sender.send((result, finished))
 
     with sender:
-        get_result_from_teampreview_mcts(
-            state, budget_ms, index, tp_filter, deadline, progress=publish
-        )
+        try:
+            get_result_from_teampreview_mcts(
+                state, budget_ms, index, tp_filter, deadline, progress=publish
+            )
+        except BrokenPipeError:
+            # A closed reader interrupts Rust at the next progress callback.
+            # The parent cancelled the decision or reached its deadline.
+            pass
 
 
-def _run_preview_jobs(jobs, deadline, budget_ms):
+def _run_preview_jobs(jobs, deadline, budget_ms, stop=None):
+    if stop is not None and stop.poll():
+        return None
     # Reserve time for the final block of 1,000 visits and result transport.
     worker_deadline = deadline - 0.012 - min(0.050, budget_ms / 1000 * 0.025)
     snapshots = {}
@@ -498,8 +501,9 @@ def _run_preview_jobs(jobs, deadline, budget_ms):
 
         while pending:
             remaining = deadline - monotonic() - (0.002 if snapshots else 0.012)
-            ready = wait(pending, timeout=max(0, remaining))
-            if not ready:
+            watched = pending if stop is None else [*pending, stop]
+            ready = wait(watched, timeout=max(0, remaining))
+            if not ready or stop in ready:
                 break
             for reader in ready:
                 index = pending[reader]
@@ -515,11 +519,14 @@ def _run_preview_jobs(jobs, deadline, budget_ms):
                 if finished:
                     del pending[reader]
 
+        cancelled = stop is not None and stop.poll()
         for index in pending.values():
             futures[index].cancel()
-            if index in snapshots:
+            if not cancelled and index in snapshots:
                 logger.info("Using latest preview snapshot for sample %s", index)
 
+    if cancelled:
+        return None
     if not snapshots:
         logger.warning("Preview workers missed the deadline, using local preview MCTS")
         state, tp_filter, _ = jobs[0]

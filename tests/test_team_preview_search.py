@@ -1,5 +1,7 @@
 import pickle
 from concurrent.futures import Future
+from multiprocessing import Pipe
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -92,6 +94,27 @@ def test_preview_keeps_latest_snapshot_per_sample_during_slow_cleanup(monkeypatc
     ]
     for task in running:
         task.set_result(None)
+
+
+def test_preview_stops_waiting_without_starting_fallback(monkeypatch):
+    stop, cancel = Pipe(duplex=False)
+    pending = Future()
+    executor = Mock()
+
+    def submit(*args):
+        cancel.close()  # The player locked in a team while preview was queued.
+        return pending
+
+    executor.submit.side_effect = submit
+    monkeypatch.setattr(main, "get_search_executor", lambda _: executor)
+    monkeypatch.setattr(main.FoulPlayConfig, "parallelism", 1, raising=False)
+    local = Mock()
+    monkeypatch.setattr(main, "get_result_from_teampreview_mcts", local)
+    with stop, cancel:
+        jobs = [("state", object(), 1.0)]
+        assert main._run_preview_jobs(jobs, monotonic() + 1, 1000, stop) is None
+    assert pending.cancelled()
+    local.assert_not_called()
 
 
 def test_cold_preview_uses_one_local_search_without_waiting_forever(monkeypatch):

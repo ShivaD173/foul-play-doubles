@@ -109,7 +109,7 @@ async def handle_team_preview(battle, ps_websocket_client, inbox=None):
     battle_copy.team_preview = True
 
     if FoulPlayConfig.coach:
-        await advise(battle_copy)
+        await advise(battle_copy, inbox)
         return
 
     choice = await async_pick_move_teampreview(battle_copy, inbox)
@@ -284,7 +284,7 @@ async def pokemon_battle(
     all_battle_data: list[BattleData],
     team_dict=None,
 ):
-    inbox = BattleInbox(ps_websocket_client)
+    inbox = BattleInbox(ps_websocket_client, read_only=FoulPlayConfig.coach)
     battle = await start_battle(
         ps_websocket_client,
         pokemon_battle_type,
@@ -336,7 +336,7 @@ async def pokemon_battle(
                 continue
             if FoulPlayConfig.coach:
                 if action_required and not battle.wait:
-                    await advise(battle)
+                    await advise(battle, inbox)
                 continue
             if await choice_recovery.recover(ps_websocket_client, battle, msg):
                 continue

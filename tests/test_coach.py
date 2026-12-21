@@ -124,8 +124,19 @@ def test_manual_battle_uses_actual_team_and_never_sends_choices(monkeypatch, cap
     ]
     brought[1]["condition"] = "0 fnt"
     messages.extend([message(replacement), ">battle-test\n|win|Bot"])
+    # The player waits for each report before sending their choice.
+    incoming = asyncio.Queue()
+    incoming.put_nowait(messages[0])
+    turns = iter([messages[1:3], messages[3:-1], messages[-1:]])
+
+    def show_advice(*args, **kwargs):
+        print(*args, **kwargs)
+        for frame in next(turns):
+            incoming.put_nowait(frame)
+
+    monkeypatch.setattr(coach, "print", show_advice, raising=False)
     client = SimpleNamespace(
-        receive_message=AsyncMock(side_effect=messages),
+        receive_message=incoming.get,
         send_message=AsyncMock(),
         leave_battle=AsyncMock(),
     )
@@ -155,8 +166,11 @@ def test_manual_battle_uses_actual_team_and_never_sends_choices(monkeypatch, cap
     )
     monkeypatch.setattr(main, "search_turn", search)
     asyncio.run(
-        run_battle.pokemon_battle(
-            client, "gen9championsvgc2026regmdbo3", "game-bestof3-test", False, []
+        asyncio.wait_for(
+            run_battle.pokemon_battle(
+                client, "gen9championsvgc2026regmdbo3", "game-bestof3-test", False, []
+            ),
+            4,
         )
     )
     client.send_message.assert_not_awaited()

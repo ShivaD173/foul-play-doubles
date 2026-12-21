@@ -20,10 +20,15 @@ def supersedes(message, room, rqid):
     header, _, body = message.partition("\n")
     if header != ">" + room:
         return False
-    if choice_sent(body):
-        return True
-    for line in body.splitlines():
+    return superseding_events(body.splitlines(), rqid)
+
+
+def superseding_events(lines, rqid):
+    """Also check events following a request in the same room frame."""
+    for line in lines:
         event, _, data = line.removeprefix("|").partition("|")
+        if event == "sentchoice" and data.strip():
+            return True
         if event == "request":
             req = json.loads(data) if data else None
             if (
@@ -53,12 +58,13 @@ def supersedes(message, room, rqid):
 class BattleInbox:
     """One websocket reader. Replay frames in order through the usual battle parser."""
 
-    def __init__(self, client):
+    def __init__(self, client, *, read_only=False):
         self.receive = client.receive_message
         self.pending = deque()
         self.before_choice = None
-        self.send_choice = client.send_message
-        if getattr(client, "random_delay", False):
+        # Advice never submits a command or waits for a command delay.
+        self.send_choice = None if read_only else client.send_message
+        if not read_only and getattr(client, "random_delay", False):
             self.before_choice = client.wait_before_command
             self.send_choice = client.send_now
 
@@ -80,6 +86,9 @@ class BattleInbox:
         reader, writer = Pipe(duplex=False)
 
         async def compute():
+            if watch.done():
+                # The next frame was already buffered when we started.
+                return None
             result = await asyncio.to_thread(search, battle, stop=reader)
             # Keep watching for manual choices until the command is ready to send.
             if self.before_choice:
@@ -94,7 +103,7 @@ class BattleInbox:
                 watch.result()  # propagate connection failures
                 logger.info(
                     "Showdown already advanced or received a choice for request %s. "
-                    "Discarding the search without submitting a move.",
+                    "Discarding the stale search.",
                     battle.rqid,
                 )
                 return None

@@ -10,7 +10,7 @@ import pytest
 
 import run
 from config import BotModes, FoulPlayConfig, _FoulPlayConfig
-from fp import attach
+from fp import attach, coach
 from fp.websocket_client import PSWebsocketClient
 from tests.test_open_team_sheets import sheet
 from tests.test_own_team_knowledge import request
@@ -138,18 +138,27 @@ def test_rejoin_after_switch_mega_and_nasty_plot(monkeypatch):
             ]
         )
     )
-    ws = client(
+    ws = client()
+    messages = asyncio.Queue()
+    for msg in (
         games(ROOM),
         frame("|init|battle\n" + "\n".join(data["history"])),
         frame("|request|" + json.dumps(data["request"])),
-        frame("|win|Opponent"),
+    ):
+        messages.put_nowait(msg)
+    ws.websocket.recv.side_effect = messages.get
+    monkeypatch.setattr(
+        coach,
+        "print",
+        lambda *a, **kw: messages.put_nowait(frame("|win|Opponent")),
+        raising=False,
     )
     from fp.search import main
     from tests.test_coach import results
 
     search = Mock(return_value=results((("protect", "protect"), 100)))
     monkeypatch.setattr(main, "search_turn", search)
-    asyncio.run(attach.attach(ws))
+    asyncio.run(asyncio.wait_for(attach.attach(ws), 4))
     search.assert_called_once()
     b = search.call_args.args[0]
     assert b.turn == 3 and b.user.name == "p2"
@@ -208,4 +217,83 @@ def test_preview_arriving_before_sheets_is_coached_once(monkeypatch):
     battle = advice.await_args.args[0]
     assert battle.team_preview and len(battle.user.reserve) == 6
     assert battle.user.reserve[0].name == "raichu"
+    ws.websocket.send.assert_awaited_once_with("|/join " + ROOM)
+
+
+@pytest.mark.parametrize("one_frame", [True, False])
+def test_attach_interrupts_preview_and_catches_up_to_latest_request(
+    monkeypatch, capsys, one_frame
+):
+    preview = request()
+    own = "]".join(
+        f"{p['details'].split(',')[0]}|||LightningRod|Protect|Timid|||||50|"
+        for p in preview["side"]["pokemon"]
+    )
+    ws = client()
+    messages = asyncio.Queue()
+    ws.websocket.recv.side_effect = messages.get
+    for message in (
+        games(ROOM),
+        frame(f"|init|battle\n|showteam|p1|{own}\n|showteam|p2|{sheet()}"),
+        frame("|request|" + json.dumps(preview)),
+    ):
+        messages.put_nowait(message)
+
+    async def play():
+        loop = asyncio.get_running_loop()
+        stopped = asyncio.Event()
+        started = asyncio.Event()
+
+        def search(snapshot, *, stop):
+            assert snapshot.rqid == 1
+            loop.call_soon_threadsafe(started.set)
+            if stop.poll(2):
+                loop.call_soon_threadsafe(stopped.set)
+            return "stale"
+
+        monkeypatch.setattr(coach.main, "search_team_preview", search)
+        task = asyncio.create_task(attach.attach(ws))
+        await started.wait()
+        messages.put_nowait(frame("|sentchoice|team 1234"))
+        # No public turn event yet. The choice alone must stop the worker.
+        await stopped.wait()
+        messages.put_nowait(
+            frame(
+                "|start\n|switch|p1a: Sparky|Raichu, L50|135/135\n"
+                "|switch|p1b: Gholdengo|Gholdengo, L50|100/100\n"
+                "|switch|p2a: Pawmot|Pawmot, L50|100/100\n"
+                "|switch|p2b: Gholdengo|Gholdengo, L50|100/100\n|turn|1"
+            )
+        )
+        turn = dict(
+            rqid=2,
+            side=dict(id="p1", pokemon=preview["side"]["pokemon"][:4]),
+            active=[{"moves": [{"id": "protect"}]}] * 2,
+        )
+        updates = [
+            "|request|" + json.dumps(turn),
+            "|turn|2",
+            "|request|" + json.dumps(dict(turn, rqid=3)),
+        ]
+        for body in ["\n".join(updates)] if one_frame else updates:
+            messages.put_nowait(frame(body))
+
+        from tests.test_coach import results
+
+        def current(snapshot, *, stop):
+            assert snapshot.turn == 2 and snapshot.rqid == 3
+            return results((("protect", "protect"), 100))
+
+        def show(*args, **kwargs):
+            print(*args, **kwargs)
+            messages.put_nowait(frame("|win|Bot"))
+
+        monkeypatch.setattr(coach.main, "search_turn", current)
+        monkeypatch.setattr(coach, "print", show, raising=False)
+        await task
+
+    asyncio.run(asyncio.wait_for(play(), 4))
+    output = capsys.readouterr().out
+    assert output.count("Coach |") == 1
+    assert "Coach | Turn 2" in output
     ws.websocket.send.assert_awaited_once_with("|/join " + ROOM)

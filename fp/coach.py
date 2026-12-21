@@ -55,19 +55,26 @@ def _move(battle, slot, action):
     return f"{actor} → {name}"
 
 
-async def advise(battle):
+async def advise(battle, inbox=None):
+    # A cancelled worker can briefly outlive this request while the live
+    # parser is already applying the next turn, including at team preview.
+    battle = deepcopy(battle)
     if battle.team_preview:
         search = main.search_team_preview
         phase = "Team preview"
     else:
-        battle = deepcopy(battle)
         battle.user.update_from_request_json(battle.request_json)
         search = main.search_turn
         phase = f"Turn {battle.turn}"
         if any(battle.force_switch):
             phase += " (forced switch)"
 
-    results = await asyncio.to_thread(search, battle)
+    if inbox is None:
+        results = await asyncio.to_thread(search, battle)
+    else:
+        results = await inbox.search(battle, search)
+        if results is None:
+            return
     lines = [f"Coach | {phase} | Bot selection probability"]
     policy = main.selection_probabilities(results)
     if battle.team_preview:

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from config import FoulPlayConfig, SaveReplay
-from fp import run_battle, websocket_client
+from fp import coach, run_battle, websocket_client
 from fp.live_decision import BattleInbox, supersedes
 from tests.test_own_team_knowledge import live_battle, request
 
@@ -43,7 +43,8 @@ def test_unrelated_frames_keep_search_open(message):
     assert not supersedes(message, "battle-test", 13)
 
 
-def test_manual_psychic_during_search_then_resume_autoplay(monkeypatch):
+@pytest.mark.parametrize("coaching", [False, True])
+def test_manual_psychic_during_search_then_resume(monkeypatch, coaching):
     preview = request()
     team = preview["side"]["pokemon"][:4]
     team[0].update(
@@ -57,7 +58,7 @@ def test_manual_psychic_during_search_then_resume_autoplay(monkeypatch):
     battle.team_preview = False
     monkeypatch.setattr(run_battle, "start_battle", AsyncMock(return_value=battle))
     monkeypatch.setattr(run_battle.SmogonSets, "save_speed_ranges", lambda _: None)
-    monkeypatch.setattr(FoulPlayConfig, "coach", False)
+    monkeypatch.setattr(FoulPlayConfig, "coach", coaching)
     monkeypatch.setattr(FoulPlayConfig, "save_replay", SaveReplay.never, raising=False)
     monkeypatch.setattr(FoulPlayConfig, "username", "Bot", raising=False)
 
@@ -89,12 +90,21 @@ def test_manual_psychic_during_search_then_resume_autoplay(monkeypatch):
             messages.put_nowait(">battle-test\n|win|Bot")
 
         select = Mock(return_value=("protect", "protect"))
+        probabilities = Mock(return_value=[(("protect", "protect"), 1.0)])
+        report = Mock(
+            side_effect=lambda *a, **kw: messages.put_nowait(">battle-test\n|win|Bot")
+        )
+        monkeypatch.setattr(coach, "print", report, raising=False)
+        monkeypatch.setattr(coach.main, "selection_probabilities", probabilities)
+        monkeypatch.setattr(coach.main, "search_turn", search)
         monkeypatch.setattr(run_battle, "search_turn", search)
         monkeypatch.setattr(run_battle, "select_move_from_mcts_results", select)
         client = SimpleNamespace(
             receive_message=messages.get,
             send_message=AsyncMock(side_effect=send),
             leave_battle=AsyncMock(),
+            random_delay=coaching,
+            wait_before_command=AsyncMock(),
         )
         await asyncio.wait_for(
             run_battle.pokemon_battle(
@@ -102,6 +112,14 @@ def test_manual_psychic_during_search_then_resume_autoplay(monkeypatch):
             ),
             4,
         )
+        if coaching:
+            client.send_message.assert_not_awaited()
+            client.wait_before_command.assert_not_awaited()
+            select.assert_not_called()
+            probabilities.assert_called_once_with("current")
+            report.assert_called_once()
+            assert "Turn 14" in report.call_args.args[0]
+            return
         select.assert_called_once_with("current")
         client.send_message.assert_awaited_once_with(
             "battle-test", ["/choose move protect,move protect", "14"]

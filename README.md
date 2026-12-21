@@ -48,6 +48,13 @@ This flag does not change Showdown's bot designation or matchmaking rules.
 
 ## Coach mode
 
+Both `--coach` and `--attach` keep listening during preview, turns and
+forced switches. Once Showdown reports your choice or advances the battle,
+the coach drops stale advice and follows the next open request. Neural
+search stops between batches. Already running standard MCTS jobs can finish
+in the background. Showdown may keep a browser choice private until both
+players have chosen.
+
 ### Join a battle already in progress
 
 Keep playing in your browser and log the coach into the same Showdown account.

@@ -11,7 +11,7 @@ from data.pkmn_sets import SmogonSets
 from fp.battle import Battle
 from fp.battle_modifier import process_battle_updates, update_battle
 from fp.coach import advise
-from fp.live_decision import choice_sent
+from fp.live_decision import BattleInbox, choice_sent, superseding_events
 from fp.helpers import calculate_stats
 from fp.search.poke_engine_helpers import check_md_engine
 from teams.team_converter import packed_to_dict
@@ -112,13 +112,14 @@ def _restore(room, history, req):
 
 
 async def _watch(client, room):
+    inbox = BattleInbox(client, read_only=True)
     battle = None
     pending = []
     waiting_preview = None
     print(f"Attaching to {room}", flush=True)
     await client.join_room(room)
     while True:
-        message = await client.receive_message()
+        message = await inbox.next_message()
         header, _, body = message.partition("\n")
         if header != ">" + room:
             continue
@@ -132,6 +133,8 @@ async def _watch(client, room):
             print(f"Battle ended | {room}", flush=True)
             return
         sent = choice_sent(message)
+        if waiting_preview and sent:
+            waiting_preview = waiting_preview[0], True
         # In a new game both players can agree to show sheets after the
         # initial preview request. A reconnect normally supplies them first.
         if waiting_preview and any(line.startswith("|showteam|") for line in lines):
@@ -139,7 +142,7 @@ async def _watch(client, room):
                 preview, already_sent = waiting_preview
                 lines.append(preview)
                 sent |= already_sent
-        for line in lines:
+        for index, line in enumerate(lines):
             if not line.startswith("|request|"):
                 pending.append(line)
                 if line.rstrip("|") == "|start":
@@ -170,7 +173,8 @@ async def _watch(client, room):
             actionable = update_battle(battle, line)
             battle.team_preview = bool(req.get("teamPreview"))
             if actionable and not sent:
-                await advise(battle)
+                if not superseding_events(lines[index + 1 :], battle.rqid):
+                    await advise(battle, inbox)
             else:
                 print("Waiting for your next decision.", flush=True)
 
