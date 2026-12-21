@@ -188,8 +188,8 @@ def _fast_wins(tree: NeuralMctsResult, candidates):
     return keep
 
 
-def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
-    """Return eligible joint actions in descending order of selection probability."""
+def visit_shares(mcts_results: list[tuple[MctsResult, float, int]]):
+    """Combine sample-weighted action visits before the selection cutoff."""
     final_policy = {}
     for mcts_result, sample_chance, index in mcts_results:
         if mcts_result.total_visits == 0 and len(mcts_result.side_one) == 1:
@@ -217,7 +217,16 @@ def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
     logger.info("Top 5 moves from MCTS results:")
     for i, policy in enumerate(final_policy[:5]):
         logger.info(f"\t{round(policy[1] * 100, 3)}%: {policy[0]}")
+    return final_policy
 
+
+def selection_probabilities(mcts_results):
+    """Return eligible joint actions in descending order of selection probability."""
+    tree = mcts_results[0][0] if len(mcts_results) == 1 else None
+    return selection_from_visits(visit_shares(mcts_results), tree)
+
+
+def selection_from_visits(final_policy, tree=None):
     # Scale by the leader so temperature is independent of the search budget.
     best = final_policy[0][1]
     candidates = []
@@ -232,12 +241,10 @@ def selection_probabilities(mcts_results: list[tuple[MctsResult, float, int]]):
         weights.append(math.exp((relative - 1) / MOVE_TEMPERATURE))
 
     weighted = list(zip(candidates, weights))
-    if len(candidates) > 1 and len(mcts_results) == 1:
-        tree = mcts_results[0][0]
-        if isinstance(tree, NeuralMctsResult):
-            keep = _fast_wins(tree, candidates)
-            if keep:
-                weighted = [(a, w) for a, w in weighted if a in keep]
+    if len(candidates) > 1 and isinstance(tree, NeuralMctsResult):
+        keep = _fast_wins(tree, candidates)
+        if keep:
+            weighted = [(a, w) for a, w in weighted if a in keep]
 
     total = sum(w for _, w in weighted)
     return [(action, weight / total) for action, weight in weighted]
@@ -304,7 +311,9 @@ def get_teampreview_filters(
                 )
             )
 
-    result = result[-parallelism:]
+    # Even after a loss, never assume the opponent must repeat their lead.
+    # With a single worker search all lineups, including their last one.
+    result = result[-(parallelism - 1) :] if parallelism > 1 else []
     while len(result) < parallelism:
         result.append(
             TeamPreviewFilters(

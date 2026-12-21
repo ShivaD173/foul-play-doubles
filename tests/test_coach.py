@@ -58,20 +58,55 @@ def test_preview_sums_both_lead_orders(monkeypatch, capsys):
             "arcanine",
         )
     ]
-    monkeypatch.setattr(main, "search_team_preview", Mock())
     monkeypatch.setattr(
         main,
-        "selection_probabilities",
+        "search_team_preview",
         Mock(
-            return_value=[
-                (("whimsicott,raichu", "regidrago,arcanine"), 0.8079),
-                (("regidrago,raichu", "whimsicott,arcanine"), 0.1921),
-            ]
+            return_value=results(
+                (("whimsicott,raichu", "regidrago,arcanine"), 100),
+                (("regidrago,raichu", "whimsicott,arcanine"), 90),
+            )
         ),
     )
     asyncio.run(coach.advise(battle))
     assert capsys.readouterr().out.splitlines()[1:] == [
         "  100.00%  Lead Whimsicott + Regidrago  |  Bring Rillaboom + Gholdengo in back"
+    ]
+
+
+def test_preview_shows_other_leads_even_with_one_eligible_lineup(monkeypatch, capsys):
+    battle = Battle("battle-test")
+    battle.team_preview = True
+    battle.user.reserve = [
+        SimpleNamespace(name=n)
+        for n in (
+            "froslass",
+            "regieleki",
+            "primarina",
+            "sneasler",
+            "farigiraf",
+            "incineroar",
+        )
+    ]
+    sample = results(
+        (("froslass,primarina", "regieleki,farigiraf"), 100),
+        (("froslass,primarina", "regieleki,sneasler"), 65),
+        (("sneasler,froslass", "primarina,farigiraf"), 45),
+        (("regieleki,froslass", "sneasler,primarina"), 40),
+        (("sneasler,farigiraf", "regieleki,incineroar"), 30),
+        (("incineroar,primarina", "farigiraf,regieleki"), 20),
+        (("sneasler,primarina", "farigiraf,incineroar"), 0),
+    )
+    monkeypatch.setattr(main, "search_team_preview", Mock(return_value=sample))
+    asyncio.run(coach.advise(battle))
+    policy, alternatives = capsys.readouterr().out.split("Other leads |")
+    assert "100.00%  Lead Froslass + Regieleki" in policy
+    assert "Lead Froslass" not in alternatives
+    assert "MCTS visit share" in alternatives
+    assert alternatives.splitlines()[1:] == [
+        "   23.33%  Lead Regieleki + Sneasler  |  Bring Farigiraf + Incineroar in back",
+        "   15.00%  Lead Sneasler + Primarina  |  Bring Regieleki + Incineroar in back",
+        "    6.67%  Lead Incineroar + Farigiraf  |  Bring Froslass + Sneasler in back",
     ]
 
 

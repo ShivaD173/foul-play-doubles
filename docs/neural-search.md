@@ -19,7 +19,7 @@ recompiles both neural extensions even if your Python environment already
 contains the previous versions.
 
 ```sh
-git -C ../poke-engine-doubles fetch origin feature/champions-damage-rolls
+git -C ../poke-engine-doubles fetch origin main
 source .venv/bin/activate
 make neural
 python -m fp.search.neural neural/opening.state \
@@ -355,11 +355,22 @@ Our move statistics, visit counts and widening are shared at the root and after 
 
 Team sampling and search share the turn budget. The engine reduces the in-flight limit near the deadline. An inference already running can finish late, especially with large batches and short budgets.
 
-Team preview uses standard Foul Play MCTS in both modes. Both players use
-a UCB exploration coefficient of 8.0 when choosing a lineup at the root.
-This doubles the exploration bonus at equal visit counts. Deeper nodes and
-regular turns keep the coefficient of 2.0. The final selection cutoff and
-temperature are unchanged.
+Team preview uses standard Foul Play MCTS in both modes. At the root, each
+side ranks a lineup using its mean score plus two exploration bonuses.
+
+```text
+mean_score + sqrt(8 * ln(N) / lineup_visits) + sqrt(8 * ln(N) / lead_visits)
+```
+
+`N` counts visits to the preview root. The second bonus pools visits to the
+same two leads in either order across all reserve pairs. Exploring another
+back pair for a popular lead reduces the bonus for every lineup with that
+opening. Deeper nodes and standard turns keep the single coefficient of 2.0.
+The final selection cutoff and temperature are unchanged.
+
+When previous games supply opponent lineups, at least one preview worker
+still considers all 90 opposing lineups. With a single worker the full set
+is always available. These searches share the existing time budget.
 
 Once the request and team sheets are available, setup and all samples share
 one `--search-time-ms` budget. Usage downloads have up to a third of that
@@ -373,7 +384,7 @@ of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/b100556f0227c46362cc483453fd4a985966f333/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with configurable smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/d60f53ba877c9e9b33ad269963d3a78933e8b1ea/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with configurable smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

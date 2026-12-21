@@ -180,19 +180,22 @@ def test_filter_constructor_and_pickle_work_with_compiled_engine():
         assert len(restored.side_one) == len(restored.side_two) == 90
 
 
-def test_history_restricts_opponent_to_one_lineup():
+@pytest.mark.parametrize("workers", [1, 2, 3])
+def test_history_leaves_room_for_a_changed_opponent_lead(workers):
     history = [BattleData(set(NAMES[:2]), set(NAMES[2:4]), False)]
     filters = get_teampreview_filters(
-        preview_battle(history), TeamPreviewFilterSide(NAMES), 2
+        preview_battle(history), TeamPreviewFilterSide(NAMES), workers
     )
-    assert len(filters) == 2
-    assert all(f.side_two == [[0, 1, 2, 3]] for f in filters)
+    assert len(filters) == workers
+    assert all(f.side_two == [[0, 1, 2, 3]] for f in filters[:-1])
+    assert len(filters[-1].side_two) == 90
+    assert len({tuple(o[:2]) for o in filters[-1].side_two}) == 15
 
 
 def test_incomplete_history_keeps_known_leads_but_allows_unknown_backups():
     history = [BattleData(set(NAMES[:2]), set(), True)]
     filters = get_teampreview_filters(
-        preview_battle(history), TeamPreviewFilterSide(NAMES), 1
+        preview_battle(history), TeamPreviewFilterSide(NAMES), 2
     )
     assert len(filters[0].side_two) == 6
     assert all(set(o[:2]) == {0, 1} for o in filters[0].side_two)
@@ -205,7 +208,7 @@ def test_real_team_preview_mcts_has_one_root_action_per_lineup(restricted):
     if restricted:
         constraints = TeamPreviewFilterSide(NAMES[:4], [("eevee", "pikachu")])
         history = [BattleData(set(NAMES[:2]), set(NAMES[2:4]), True)]
-    filters = get_teampreview_filters(preview_battle(history), constraints, 1)[0]
+    filters = get_teampreview_filters(preview_battle(history), constraints, 2)[0]
 
     def side():
         return Side(

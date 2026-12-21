@@ -31,6 +31,23 @@ def _preview(battle, pair):
     return f"Lead {' + '.join(map(_name, leads))}  |  Bring {' + '.join(map(_name, bench))} in back"
 
 
+def _other_leads(shares, shown):
+    """Rank unseen lead pairs by total visits, retaining their best-supported back pair."""
+
+    def leads(pair):
+        return frozenset(choice.split(",")[0] for choice in pair)
+
+    excluded = {leads(pair) for pair, _ in shown}
+    openings = {}
+    for pair, share in _group_preview(shares):
+        key = leads(pair)
+        if key in excluded or not share:
+            continue
+        best, total = openings.get(key, (pair, 0.0))
+        openings[key] = best, total + share
+    return sorted(openings.values(), key=lambda row: row[1], reverse=True)[:3]
+
+
 def _move(battle, slot, action):
     actor = _name(slot.active.name)
     action = requested_choice(battle, slot, action)
@@ -76,9 +93,11 @@ async def advise(battle, inbox=None):
         if results is None:
             return
     lines = [f"Coach | {phase} | Bot selection probability"]
-    policy = main.selection_probabilities(results)
     if battle.team_preview:
-        policy = _group_preview(policy)
+        shares = main.visit_shares(results)
+        policy = _group_preview(main.selection_from_visits(shares))
+    else:
+        policy = main.selection_probabilities(results)
     shown = policy[:5] if battle.team_preview else policy
     for pair, probability in shown:
         if battle.team_preview:
@@ -93,4 +112,12 @@ async def advise(battle, inbox=None):
         remaining = policy[len(shown) :]
         mass = sum(probability for _, probability in remaining)
         lines.append(f"  {mass:7.2%}  Other lineups ({len(remaining)})")
+    if battle.team_preview:
+        alternatives = _other_leads(shares, shown)
+        if alternatives:
+            lines.append(
+                "Other leads | MCTS visit share across all back pairs | Most visited back pair"
+            )
+            for pair, share in alternatives:
+                lines.append(f"  {share:7.2%}  {_preview(battle, pair)}")
     print("\n".join(lines), flush=True)
