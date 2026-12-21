@@ -26,6 +26,13 @@ def games(*rooms):
     )
 
 
+def own_sheet(preview):
+    return "]".join(
+        f"{p['details'].split(',')[0]}|||LightningRod|Protect|Timid|||||50|"
+        for p in preview["side"]["pokemon"]
+    )
+
+
 def frame(text):
     return f">{ROOM}\n{text}"
 
@@ -87,10 +94,7 @@ def test_multiple_battles_require_selection():
 def test_preview_sent_choice_wait_then_first_action(monkeypatch):
     preview = request()
     # Include the player's actual six Pokémon in the public sheet.
-    own = "]".join(
-        f"{p['details'].split(',')[0]}|||LightningRod|Protect|Timid|||||50|"
-        for p in preview["side"]["pokemon"]
-    )
+    own = own_sheet(preview)
     first = preview["side"]["pokemon"][:4]
     req = {
         "rqid": 3,
@@ -196,12 +200,86 @@ def test_bo3_follows_new_room_and_stops_at_end_of_series(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("order", ["update_first", "error_first", "auto_join"])
+def test_bo3_private_room_handoff_keeps_preview_and_follows_game_three(
+    monkeypatch, order
+):
+    monkeypatch.setattr(FoulPlayConfig, "pokemon_format", FORMAT + "bo3")
+    parent = f"game-bestof3-{FORMAT}bo3-1"
+    first = f"battle-{FORMAT}bo3-2-firstpw"
+    bare = f"battle-{FORMAT}bo3-3"
+    private = bare + "-secondpw"
+    third = f"battle-{FORMAT}bo3-4-thirdpw"
+    error = f">{bare}\n|noinit|nonexistent|Room does not exist."
+    update = games(parent, private)
+    init = f">{private}\n|init|battle\n|showteam|p1|{own_sheet(request())}\n|showteam|p2|{sheet()}"
+    frames = {
+        "update_first": [update, init, error],
+        "error_first": [error, games(parent, OTHER), update, init],
+        "auto_join": [init, error, update],
+    }
+    ws = client(
+        games(parent, first),
+        f">{first}\n|win|Bot",
+        games(parent, bare),
+        *frames[order],
+        f">{private}\n|request|" + json.dumps(request()),
+        f">{private}\n|win|Opponent",
+        games(parent, private),
+        games(parent + "-seriespw", third),
+        f">{third}\n|win|Bot",
+        games(),
+    )
+    advice = AsyncMock()
+    monkeypatch.setattr(attach, "advise", advice)
+    asyncio.run(attach.attach(ws))
+    advice.assert_awaited_once()
+    assert advice.await_args.args[0].battle_tag == private
+    expected = (
+        [first, bare, third] if order == "auto_join" else [first, bare, private, third]
+    )
+    assert [call.args[0] for call in ws.websocket.send.await_args_list] == [
+        "|/join " + room for room in expected
+    ]
+
+
+def test_rename_keeps_pending_preview_and_does_not_rejoin(monkeypatch):
+    bare = ROOM.rsplit("-", 1)[0]
+    monkeypatch.setattr(FoulPlayConfig, "battle_room", bare)
+    ws = client(
+        games(bare, OTHER),
+        f">{bare}\n|init|battle\n|request|" + json.dumps(request()),
+        f">{bare}\n|noinit|rename|{ROOM}|Bot vs. Other",
+        frame(f"|showteam|p1|{own_sheet(request())}\n|showteam|p2|{sheet()}"),
+        frame("|win|Bot"),
+    )
+    advice = AsyncMock()
+    monkeypatch.setattr(attach, "advise", advice)
+    asyncio.run(attach.attach(ws))
+    advice.assert_awaited_once()
+    assert advice.await_args.args[0].battle_tag == ROOM
+    ws.websocket.send.assert_awaited_once_with("|/join " + bare)
+
+
+@pytest.mark.parametrize("failure", ["joinfailed|Invite only", f"rename|{OTHER}|Other"])
+def test_join_failure_or_unrelated_rename_is_reported(failure):
+    ws = client(games(ROOM), frame("|noinit|" + failure))
+    with pytest.raises(RuntimeError, match="could not join") as error:
+        asyncio.run(attach.attach(ws))
+    assert failure.partition("|")[2] in str(error.value)
+    ws.websocket.send.assert_awaited_once_with("|/join " + ROOM)
+
+
+def test_missing_room_has_bounded_wait(monkeypatch):
+    monkeypatch.setattr(attach, "ROOM_UPDATE_TIMEOUT", 0)
+    ws = client(games(ROOM), frame("|noinit|nonexistent|Room does not exist."))
+    with pytest.raises(RuntimeError, match="No updated room ID"):
+        asyncio.run(attach.attach(ws))
+
+
 def test_preview_arriving_before_sheets_is_coached_once(monkeypatch):
     req = request()
-    own = "]".join(
-        f"{p['details'].split(',')[0]}|||LightningRod|Protect|Timid|||||50|"
-        for p in req["side"]["pokemon"]
-    )
+    own = own_sheet(req)
     ws = client(
         games(ROOM),
         frame("|init|battle"),
@@ -225,10 +303,7 @@ def test_attach_interrupts_preview_and_catches_up_to_latest_request(
     monkeypatch, capsys, one_frame
 ):
     preview = request()
-    own = "]".join(
-        f"{p['details'].split(',')[0]}|||LightningRod|Protect|Timid|||||50|"
-        for p in preview["side"]["pokemon"]
-    )
+    own = own_sheet(preview)
     ws = client()
     messages = asyncio.Queue()
     ws.websocket.recv.side_effect = messages.get

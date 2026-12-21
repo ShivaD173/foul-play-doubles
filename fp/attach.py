@@ -1,5 +1,6 @@
 """Join a player's existing Showdown battle and coach from the private feed."""
 
+import asyncio
 import json
 import re
 from time import monotonic
@@ -18,7 +19,23 @@ from teams.team_converter import packed_to_dict
 
 
 ROOM = re.compile(r"battle-(gen9championsvgc2026regm[cd](?:bo3)?)-[a-z0-9-]+")
+ROOM_UPDATE_TIMEOUT = 5
 STATS = ("hp", "atk", "def", "spa", "spd", "spe")
+
+
+def _game_id(room):
+    # Showdown can make a battle or its Bo3 parent private after creating it.
+    return re.sub(r"(?<=\d)-[a-z0-9]+pw\Z", "", room)
+
+
+def _game_lists(message):
+    if message.startswith(">"):
+        return
+    for line in message.splitlines():
+        if line.startswith("|nametaken|"):
+            raise RuntimeError("Showdown rejected the account login.")
+        if line.startswith("|updatesearch|"):
+            yield json.loads(line.removeprefix("|updatesearch|")).get("games") or {}
 
 
 def _select_room(games, format_id, wanted):
@@ -27,7 +44,7 @@ def _select_room(games, format_id, wanted):
         for room in games
         if (match := ROOM.fullmatch(room))
         and (not format_id or match[1] == format_id)
-        and (not wanted or room == wanted)
+        and (not wanted or _game_id(room) == _game_id(wanted))
     ]
     if len(rooms) > 1:
         raise ValueError(
@@ -111,21 +128,79 @@ def _restore(room, history, req):
     return battle
 
 
+async def _battle_frames(client, inbox, room):
+    """Follow the same battle through Showdown's private-room handoff."""
+    print(f"Attaching to {room}", flush=True)
+    await client.join_room(room)
+    game_id = _game_id(room)
+    joined = False
+    deadline = None
+    while True:
+        if deadline is None:
+            message = await inbox.next_message()
+        else:
+            try:
+                message = await asyncio.wait_for(
+                    inbox.next_message(), deadline - monotonic()
+                )
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError(
+                    f"Showdown could not join {room}. No updated room ID arrived."
+                ) from exc
+        if not message.startswith(">"):
+            # The account update can precede the rejection of the old /join.
+            if not joined:
+                for games in _game_lists(message):
+                    updated = _select_room(games, None, game_id)
+                    if updated and updated != room:
+                        room = updated
+                        print(f"Attaching to {room}", flush=True)
+                        await client.join_room(room)
+            continue
+        header, _, body = message.partition("\n")
+        if header != ">" + room:
+            # Players can be connected automatically before the account update.
+            updated = header[1:]
+            if (
+                joined
+                or not body.startswith("|init|battle")
+                or not ROOM.fullmatch(updated)
+                or _game_id(updated) != game_id
+            ):
+                continue
+            room = updated
+        lines = body.splitlines()
+        failure = next((line for line in lines if line.startswith("|noinit|")), None)
+        if failure:
+            reason, _, detail = failure.removeprefix("|noinit|").partition("|")
+            updated = detail.partition("|")[0]
+            if (
+                reason == "rename"
+                and ROOM.fullmatch(updated)
+                and _game_id(updated) == game_id
+            ):
+                # Showdown moves the connection, including any pending preview.
+                room = updated
+                deadline = None
+                continue
+            if reason == "nonexistent" and not joined:
+                if deadline is None:
+                    deadline = monotonic() + ROOM_UPDATE_TIMEOUT
+                continue
+            raise RuntimeError(f"Showdown could not join {room}. {detail or reason}")
+        joined = True
+        deadline = None
+        yield room, message, lines
+
+
 async def _watch(client, room):
     inbox = BattleInbox(client, read_only=True)
     battle = None
     pending = []
     waiting_preview = None
-    print(f"Attaching to {room}", flush=True)
-    await client.join_room(room)
-    while True:
-        message = await inbox.next_message()
-        header, _, body = message.partition("\n")
-        if header != ">" + room:
-            continue
-        lines = body.splitlines()
-        if any(line.startswith("|noinit|") for line in lines):
-            raise RuntimeError(f"Showdown could not join {room}.")
+    async for room, message, lines in _battle_frames(client, inbox, room):
+        if battle is not None:
+            battle.battle_tag = room
         if any(
             line.startswith(("|win|", "|tie|", "|deinit")) or line == "|tie"
             for line in lines
@@ -192,18 +267,13 @@ async def attach(client):
     )
     while True:
         message = await client.receive_message()
-        if message.startswith(">"):
-            continue
-        for line in message.splitlines():
-            if line.startswith("|nametaken|"):
-                raise RuntimeError("Showdown rejected the account login.")
-            if not line.startswith("|updatesearch|"):
-                continue
-            games = json.loads(line.removeprefix("|updatesearch|")).get("games") or {}
-            if series and series not in games:
+        for games in _game_lists(message):
+            if series and series not in {_game_id(g) for g in games}:
                 return
             room = _select_room(
-                games.keys() - finished, requested_format, cfg.battle_room
+                (g for g in games if _game_id(g) not in finished),
+                requested_format,
+                cfg.battle_room,
             )
             if not room:
                 continue
@@ -212,13 +282,13 @@ async def attach(client):
                 g for g in games if g.startswith(f"game-bestof3-{cfg.pokemon_format}-")
             ]
             if not cfg.battle_room and len(parents) == 1:
-                series = parents[0]
+                series = _game_id(parents[0])
                 requested_format = cfg.pokemon_format
             apply_mods(cfg.pokemon_format)
             if cfg.pokemon_format.removesuffix("bo3") == "gen9championsvgc2026regmd":
                 check_md_engine()
             await _watch(client, room)
-            finished.add(room)
+            finished.add(_game_id(room))
             if not series:
                 return
             print(

@@ -74,6 +74,9 @@ changes. It waits for a Champions VGC M-C or M-D battle in the account's
 active games and joins it. Open team sheets are required. Keep choosing in
 the browser, including ready checks between games. When Showdown lists a
 best-of-three set, the coach follows subsequent games until the set ends.
+If Showdown makes a game private as it starts, the coach follows the updated
+room ID for that game. If the original room is missing, it waits up to five
+seconds for the updated ID.
 Press Ctrl+C to disconnect the coach.
 
 Use `--pokemon-format` to filter by format. If several battles match,
