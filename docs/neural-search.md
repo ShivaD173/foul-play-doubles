@@ -91,7 +91,7 @@ source .venv/bin/activate
 python -c "import poke_engine, fp_neural, vgc_engine"
 ```
 
-Extract the [v0.3.6 model archive](https://github.com/HibikiDev/openVGCengine/releases/download/v0.3.6/openVGCengine-0.3.6-models-ckpt_87000.zip) into the sibling checkout. Only `../openVGCengine/models/ckpt_87000.pt` is needed. The tested file has SHA-256 `83e10e90a3000d18f3fdfbe7a23fb1ec9be8b017139a65c864e202235659e859`. The model and weights stay external to this repository.
+Extract the [v0.3.6 model archive](https://github.com/HibikiDev/openVGCengine/releases/download/v0.3.6/openVGCengine-0.3.6-models-ckpt_87000.zip) into the sibling checkout. The default search only needs `../openVGCengine/models/ckpt_87000.pt`. The tested file has SHA-256 `83e10e90a3000d18f3fdfbe7a23fb1ec9be8b017139a65c864e202235659e859`. The model and weights stay external to this repository.
 
 The loader rejects older 75k weights because
 they lack a trained entry for Special Order. Both releases report observation
@@ -275,6 +275,8 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-max-actions` | 16 | Maximum ranked command pairs per side (1–64) |
 | `--neural-root-our-widening` | Inherit our exponent | Our exponent at the current decision only (0–1) |
 | `--neural-root-opp-widening` | Inherit opponent exponent | Exponent for each opponent configuration at the current decision only (0–1) |
+| `--neural-root-opp-human-weight` | 0 (off) | Weight of the human policy in opponent root rankings (0–1) |
+| `--neural-human-checkpoint` | `reply_policy.pt` beside the main checkpoint | Optional path to the human reply policy |
 | `--neural-root-opp-exploration` | 0 (off) | Fraction of root visits shared evenly across eligible opponent replies in each sampled team (0–1) |
 | `--neural-root-opp-mix` | Off | Sample eligible root replies using 80% UCB, 15% softmax and 5% uniform exploration |
 | `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
@@ -316,6 +318,21 @@ At a node with `N` visits and `k` eligible actions, UCB adds
 bonus. This smoothing leaves actual visits and average rewards unchanged.
 
 ### Opponent replies at the root
+
+To rank opponent moves with 90% of the main model's probability and 10%
+of the human model's probability, add `--neural-root-opp-human-weight 0.10`
+to your existing neural command. Extract `reply_policy.pt` from the
+[openVGCengine v0.3.7 model archive](https://github.com/HibikiDev/openVGCengine/releases/download/v0.3.7/openVGCengine-0.3.7-models-ckpt_87000.zip)
+beside `ckpt_87000.pt` or point `--neural-human-checkpoint` at the file.
+The default weight of zero skips loading and running the human model, even
+when a path is supplied.
+
+For each legal opponent command pair, the ranking score is
+`(1 - weight) * P_main + weight * P_human`. The human model runs once in
+a batch across sampled teams with multiple replies. This changes the order
+in which progressive widening admits replies at the root. Our own rankings,
+deeper rankings, leaf values and selection rules stay the same. The weight
+works independently of the following sampling options.
 
 Use `--neural-root-opp-mix` in place of `--neural-root-opp-exploration 0.10`
 to sample opponent replies. These flags are mutually exclusive. Omit both

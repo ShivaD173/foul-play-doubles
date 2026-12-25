@@ -76,6 +76,9 @@ def load_model(
     from fp.search.neural_model import Evaluator
 
     model = Evaluator(checkpoint, precision, threads, device, options=options)
+    if options.root_opp_human_weight:
+        # Load once in the inference worker before the first timed search.
+        model.load_human_model()
     logger.info("Neural search settings %s", options)
     if batch_size is None:
         batch_size = "auto" if model.device == "mps" else 32
@@ -104,21 +107,32 @@ def load_model(
 
 def search(states, model, **budget):
     import fp_neural
-    from fp.search.neural_model import Evaluator, InferenceCache
+    from fp.search.neural_model import Evaluator, InferenceCache, with_human_ranking
 
     # Plain prediction callbacks do not expose the model's intermediate tensors.
     cache = None
+    evaluate = model
     if isinstance(model, Evaluator):
         settings = asdict(model.search_options)
+        # The checkpoint belongs to the loaded evaluator, not the native search.
+        settings.pop("human_checkpoint")
         for key in settings:
             if key in budget:
                 settings[key] = budget.pop(key)
         cache = InferenceCache(model, capacity=settings["cache_size"])
+        weight = settings.pop("root_opp_human_weight")
+        if not 0 <= weight <= 1:
+            raise ValueError("root_opp_human_weight must be between 0 and 1")
+        evaluate = (
+            with_human_ranking(cache, model.load_human_model(), weight)
+            if weight
+            else cache
+        )
         budget.update(
             {k: v for k, v in settings.items() if k != "cache_size" and v is not None}
         )
         budget.setdefault("batch_size", model.batch_size)
-    result = fp_neural.search(states, cache or model, **budget)
+    result = fp_neural.search(states, evaluate, **budget)
     result["inference_hits"] = cache.hits if cache is not None else 0
     if cache is not None:
         # Report the effective root settings, including per-search overrides.
@@ -127,6 +141,7 @@ def search(states, model, **budget):
                 settings["root_" + key] = settings[key]
         result.update(
             **settings,
+            root_opp_human_weight=weight,
             inference_evictions=cache.evictions,
             encoder_batches=cache.encoder_batches,
             mean_encoder_batch=cache.encoded_states / max(1, cache.encoder_batches),

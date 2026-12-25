@@ -84,6 +84,21 @@ def test_neural_options_for_live_and_offline_search():
         assert NeuralSearchOptions.from_args(
             parser.parse_args(base)
         ) == NeuralSearchOptions(0.30, 0.25, 16, 1, 16384)
+        ranking = NeuralSearchOptions.from_args(
+            parser.parse_args(
+                [
+                    *base,
+                    "--neural-root-opp-human-weight",
+                    "0.1",
+                    "--neural-human-checkpoint",
+                    "human.pt",
+                    "--neural-root-opp-mix",
+                ]
+            )
+        )
+        assert ranking.root_opp_human_weight == 0.1
+        assert ranking.human_checkpoint == "human.pt"
+        assert ranking.root_opp_mix == (0.15, 0.05, 0.1)
         custom = [
             *base,
             "--neural-our-widening",
@@ -181,6 +196,9 @@ def test_neural_options_for_live_and_offline_search():
             ("root-min-actions", "65"),
             ("root-our-widening", "nan"),
             ("root-opp-widening", "1.1"),
+            ("root-opp-human-weight", "-0.1"),
+            ("root-opp-human-weight", "1.1"),
+            ("root-opp-human-weight", "nan"),
             ("root-opp-exploration", "-0.1"),
             ("root-opp-exploration", "1.1"),
             ("root-opp-exploration", "nan"),
@@ -220,6 +238,83 @@ def test_neural_options_for_live_and_offline_search():
                 )
             with pytest.raises(SystemExit):
                 parser.parse_args(["--neural-samples-per-bring", "0"])
+
+
+def test_human_ranking_only_blends_opponent_root_rows(monkeypatch):
+    pytest.importorskip("vgc_engine")
+    pytest.importorskip("vgc_trainer")
+    pytest.importorskip("torch")
+    import numpy as np
+    from fp.search import neural_model
+
+    # One public row, then two teams with different numbers of legal replies.
+    obs = [np.arange(6) for _ in range(4)]
+    actions = np.zeros((7, 5), dtype=np.int32)
+    actions[:, 0] = [0, 0, 1, 1, 2, 2, 2]
+    players = np.array([0, 1, 1], dtype=np.uint8)
+    scores = np.array([0.5, -0.2, 0.7, 0.4, 0.6, 0.5, 0.5, 0.6, 0.3, 0.1])
+    calls = []
+
+    def human(*args):
+        calls.append(args)
+        return np.array([-1, 1, 0.1, 0.9, 0, 0, 1])
+
+    def make_cache(model, capacity):
+        assert model is human and capacity == 2
+        return human
+
+    monkeypatch.setattr(neural_model, "InferenceCache", make_cache)
+    predict = neural_model.with_human_ranking(lambda *_: scores.copy(), human, 0.1)
+    result = predict(*obs, actions.ravel(), players)
+    np.testing.assert_array_equal(result[:5], scores[:5])
+    np.testing.assert_allclose(result[5:], [0.46, 0.54, 0.54, 0.27, 0.19])
+    np.testing.assert_array_equal(predict(*obs, actions.ravel(), players), scores)
+    assert len(calls) == 1
+    for x in calls[0][:4]:
+        np.testing.assert_array_equal(x, [2, 3, 4, 5])
+    np.testing.assert_array_equal(calls[0][-1], [1, 1])
+    np.testing.assert_array_equal(calls[0][-2].reshape(-1, 5)[:, 0], [0, 0, 1, 1, 1])
+    # A forced opponent reply leaves just the public row in the root batch.
+    predict = neural_model.with_human_ranking(lambda *_: scores.copy(), human, 1.0)
+    predict(*obs, actions[:2].ravel(), players[:1])
+    predict(*obs, actions.ravel(), players)
+    assert len(calls) == 1
+
+
+def test_zero_human_weight_skips_loading_and_inference(native, monkeypatch):
+    pytest.importorskip("vgc_engine")
+    pytest.importorskip("vgc_trainer")
+    pytest.importorskip("torch")
+    import numpy as np
+    from fp.search import neural, neural_model
+
+    def init(self, checkpoint, *args, options):
+        assert checkpoint == "main.pt"
+        self.search_options = options
+        self.device = "cpu"
+
+    def unexpected(*args):
+        pytest.fail("disabled human ranking must bypass the reply model")
+
+    def predict(self, *args):
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    monkeypatch.setattr(neural_model.Evaluator, "__init__", init)
+    monkeypatch.setattr(neural_model.Evaluator, "load_human_model", unexpected)
+    monkeypatch.setattr(neural_model, "with_human_ranking", unexpected)
+    monkeypatch.setattr(neural_model.InferenceCache, "__call__", predict)
+    try:
+        model = neural.load_model(
+            "main.pt",
+            "fp32",
+            1,
+            options=NeuralSearchOptions(human_checkpoint="missing.pt"),
+        )
+        result = neural.search([OPENING], model, milliseconds=0, iterations=4)
+        assert result["root_opp_human_weight"] == 0
+        assert result["simulations"] == 4
+    finally:
+        neural.load_model.cache_clear()
 
 
 def test_tuning_prefers_smaller_batches_when_throughput_is_close(monkeypatch):

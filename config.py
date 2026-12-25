@@ -94,6 +94,8 @@ class NeuralSearchOptions:
     visit_divisor: int = 32
     crit_delay: Optional[int] = None
     root_opp_mix: Optional[tuple[float, float, float]] = None
+    root_opp_human_weight: float = 0.0
+    human_checkpoint: Optional[str] = None
 
     @classmethod
     def from_args(cls, args):
@@ -226,6 +228,16 @@ def add_neural_options(parser, *, live):
         "--neural-root-opp-widening",
         type=unit_interval,
         help="Opponent root exponent, 0 to 1 (defaults to --neural-opp-widening)",
+    )
+    parser.add_argument(
+        "--neural-root-opp-human-weight",
+        type=unit_interval,
+        default=NeuralSearchOptions.root_opp_human_weight,
+        help="Human policy weight in opponent root ranking, 0 to 1 (default 0, off)",
+    )
+    parser.add_argument(
+        "--neural-human-checkpoint",
+        help="Human reply policy (default reply_policy.pt beside --neural-checkpoint)",
     )
     opponent = parser.add_mutually_exclusive_group()
     opponent.add_argument(
@@ -483,6 +495,8 @@ class _FoulPlayConfig:
         if args.neural_checkpoint:
             if args.neural_threads < 1 or args.search_time_ms < 1:
                 parser.error("neural threads and search time must be positive")
+        elif args.neural_root_opp_human_weight:
+            parser.error("--neural-root-opp-human-weight requires --neural-checkpoint")
         self.neural_checkpoint = args.neural_checkpoint
         self.neural_device = args.neural_device
         self.neural_batch_size = args.neural_batch_size

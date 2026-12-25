@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from pathlib import Path
 import numpy as np
 import torch
 import vgc_engine as ve
@@ -167,6 +168,9 @@ class Evaluator:
         options=NeuralSearchOptions(),
     ):
         self.search_options = options
+        self.checkpoint = checkpoint
+        self.threads = threads
+        self._human_model = None
         self.device = resolve_device(device, precision)
         self.precision = precision
         self.batch_size = 32
@@ -190,6 +194,22 @@ class Evaluator:
         cache_move_vectors(net)
         net.encoder = SearchEncoder(net.encoder, precision).eval()
         self.bring = torch.arange(4, device=self.device)[None, :]
+
+    def load_human_model(self):
+        if self._human_model is None:
+            path = self.search_options.human_checkpoint or Path(
+                self.checkpoint
+            ).with_name("reply_policy.pt")
+            if not Path(path).is_file():
+                raise FileNotFoundError(
+                    f"Missing human reply policy at {path}. Set --neural-human-checkpoint "
+                    "to reply_policy.pt from openVGCengine v0.3.7 or set "
+                    "--neural-root-opp-human-weight 0 to disable it."
+                )
+            self._human_model = Evaluator(
+                path, self.precision, self.threads, self.device
+            )
+        return self._human_model
 
     def encode(self, field, ids, features, history):
         # Relabel on the host alongside the engine's legal pairs. Send the
@@ -324,3 +344,36 @@ class InferenceCache:
         cuts = np.flatnonzero(np.diff(choices[:, 0] // 64)) + 1
         priors = [self._rank(part, slots) for part in np.split(choices, cuts)]
         return torch.cat((values, *priors)).cpu().numpy()
+
+
+def with_human_ranking(cache, human_model, weight):
+    """Blend only the opponent priors in the native search's first (root) batch."""
+    root = True
+
+    def predict(*args):
+        nonlocal root
+        scores = cache(*args)
+        if not root:
+            return scores
+        root = False
+        # World::root_batch emits one public row, then only opponents with
+        # multiple legal replies. A forced player decision skips search entirely.
+        actions, players = args[-2:]
+        n = len(players)
+        if n == 1:
+            return scores
+        # Grouped action rows reference their observation in the first column.
+        # Drop the public row and renumber the others for one small inference.
+        pairs = actions.reshape(-1, 5)
+        start = np.searchsorted(pairs[:, 0], 1)
+        replies = pairs[start:].copy()
+        replies[:, 0] -= 1
+        inputs = [x.reshape(n, -1)[1:].reshape(-1) for x in args[:4]]
+        human = InferenceCache(human_model, capacity=n - 1)
+        probs = human(*inputs, replies.reshape(-1), players[1:])[n - 1 :]
+        # InferenceCache returns fresh values followed by legal pair probabilities.
+        # Keep all values and our policy exactly as returned by the main model.
+        scores[n + start :] = (1 - weight) * scores[n + start :] + weight * probs
+        return scores
+
+    return predict
