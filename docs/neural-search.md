@@ -279,7 +279,6 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-root-opp-mix` | Off | Sample eligible root replies using 80% UCB, 15% softmax and 5% uniform exploration |
 | `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-root-max-actions` | Inherit action cap | Maximum ranked command pairs per side at the current decision only (1–64) |
-| `--neural-ucb-cap` | 64 | Maximum smoothing visits in the UCB exploration bonus for both sides at all depths (0 for uncapped) |
 | `--neural-min-visits` | 0 (off) | Upper limit on the adaptive visit target for each eligible action on both sides |
 | `--neural-visit-divisor` | 32 | Positive divisor controlling how quickly the target grows |
 | `--neural-crit-delay` | Omitted (off) | Number of selections per joint matchup before ordinary crits become eligible (0 for immediate) |
@@ -313,12 +312,8 @@ including replacement decisions on the same turn, use the regular settings.
 Team preview and standard Foul Play search are unaffected.
 
 At a node with `N` visits and `k` eligible actions, UCB adds
-`min(64, max(1, N / k))` to each action's visit count when computing its
-exploration bonus. With four eligible actions the cap starts to matter after
-256 visits. This lets the search reconsider rarely tried moves as the node
-gets more visits. The cap leaves actual visits, average rewards and the
-number of eligible actions unchanged. Use `--neural-ucb-cap 0` to restore
-uncapped smoothing.
+`max(1, N / k)` to each action's visit count when computing its exploration
+bonus. This smoothing leaves actual visits and average rewards unchanged.
 
 ### Opponent replies at the root
 
@@ -331,7 +326,7 @@ Progressive widening determines the eligible replies and any minimum visit
 targets take priority. For each remaining selection with multiple replies,
 the search chooses a method at random.
 
-- 80% UCB, using the configured virtual loss and smoothing cap.
+- 80% UCB, using the configured virtual loss.
 - 15% softmax, with weights proportional to `exp(Q / 0.10)`. Q is the
   opponent's average score over completed visits, or 0.5 for an unvisited
   reply. Pending visits do not affect these weights.
@@ -360,7 +355,7 @@ The experimental settings below apply to neural turn search in both coach
 and play modes. Use the same options for offline search and battle benchmarks.
 
 ```sh
---neural-ucb-cap 0 --neural-root-opp-mix \
+--neural-root-opp-mix \
 --neural-min-visits 16 --neural-visit-divisor 32 --neural-crit-delay 8
 ```
 
@@ -394,7 +389,7 @@ The following flags reproduce the previous search settings.
 
 ```sh
 --neural-our-widening 0.5 --neural-opp-widening 0.5 --neural-max-actions 64 \
---neural-ucb-cap 0 --neural-virtual-loss 3 --neural-cache-size 4096
+--neural-virtual-loss 3 --neural-cache-size 4096
 ```
 
 ## Use with the client
@@ -447,7 +442,7 @@ of 1,000 simulations. Sending the choice to Showdown is outside this budget.
 
 ## Implementation and checks
 
-[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/f7c441f5550b2b3709600461a3e262c487ff4d81/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with configurable smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
+[The adapter](../neural/src/shared.rs) compiles the pinned engine's [shared-tree module](https://github.com/ShivaD173/poke-engine-doubles/blob/f7c441f5550b2b3709600461a3e262c487ff4d81/src/mcts_threaded.rs) to call its internal search functions. It suspends in-flight paths for batched predictions and applies the engine's first-play urgency and UCB with visit-based smoothing. The engine samples weighted branches and expands with its own reversible battle instructions. The adapter backs up scores using the engine's move statistics and tracks in-flight visits in 32-bit counters.
 
 Before the first simulation, one batch ranks our root actions once and the opponent's actions separately for each distinct team. A side with only one legal command pair skips ranking. The root value is ignored. The [search settings](#search-settings) determine how many ranked pairs are eligible at the root and below it. Its depth cap is six completed turns. Ranking requests and cancelled paths earn no visits.
 

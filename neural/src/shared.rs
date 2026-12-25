@@ -26,7 +26,6 @@ pub struct SearchPolicy {
     pub root: Widening,
     pub descendants: Widening,
     pub virtual_loss: f32,
-    pub ucb_cap: f32,
     pub min_visits: u32,
     pub visit_divisor: u32,
     pub crit_delay: Option<u32>,
@@ -153,7 +152,7 @@ impl PendingArms {
 
     // Keep Node::maximize_ucb_for_side's first-play urgency and tie order.
     // Only moves inside the widened prefix participate in first-play urgency.
-    fn select(&self, arms: &[MoveNode], parent_visits: u32, loss: f32, cap: f32) -> usize {
+    fn select(&self, arms: &[MoveNode], parent_visits: u32, loss: f32) -> usize {
         let counts = self.0.borrow();
         let mut completed = 0u32;
         let mut score = 0.0;
@@ -169,9 +168,8 @@ impl PendingArms {
         } else {
             (score / (completed as f32 + weight) - FPU_REDUCTION).max(0.0)
         };
-        // Limit smoothing so a rarely tried move's bonus can recover as the
-        // parent accumulates visits. This never changes Q or recorded visits.
-        let v_min = (parent_visits as f32 / arms.len() as f32).clamp(1.0, cap);
+        // Smooth the exploration bonus by the average visits per eligible move.
+        let v_min = (parent_visits as f32 / arms.len() as f32).max(1.0);
         let two_log_n = 2.0 * (parent_visits as f32).ln();
         let mut best = 0;
         let mut best_ucb = f32::NEG_INFINITY;
@@ -841,12 +839,7 @@ impl<'a> Walk<'a> {
                 }
                 // Apply the same smoothing even on the first walk in a batch
                 // and when virtual loss is disabled.
-                counts.select(
-                    &arms[..k],
-                    visits.max(1),
-                    policy.virtual_loss,
-                    policy.ucb_cap,
-                )
+                counts.select(&arms[..k], visits.max(1), policy.virtual_loss)
             };
             let i = select(ours, our_n, widening.our_widening, our_counts, false);
             let j = select(
@@ -944,7 +937,6 @@ mod tests {
                 root: widening,
                 descendants: widening,
                 virtual_loss: VIRTUAL_LOSS_VISITS as f32,
-                ucb_cap: f32::INFINITY,
                 min_visits: 0,
                 visit_divisor: 32,
                 crit_delay: None,
@@ -1061,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_revisits_a_neglected_move_with_or_without_pending_walks() {
+    fn ucb_smoothing_scales_with_parent_visits() {
         let world = fixture();
         let arms = &world.root.options.get().unwrap().s2[..2];
         let pending = PendingArms::default();
@@ -1071,12 +1063,11 @@ mod tests {
         for _ in 0..3 {
             arms[1].add_result(0.0);
         }
-        // The three losses initially make the second move look hopeless.
-        // At 4096 parent visits the capped bonus makes it worth retrying.
-        assert_eq!(pending.select(arms, 4096, 0.0, f32::INFINITY), 0);
-        assert_eq!(pending.select(arms, 4096, 0.0, 64.0), 1);
+        // At 2048 visits per eligible move the second arm's bonus is
+        // about 0.09, too small to overcome the first arm's 0.25 lead.
+        assert_eq!(pending.select(arms, 4096, 0.0), 0);
         pending.reserve(1);
-        assert_eq!(pending.select(arms, 4097, 0.05, 64.0), 1);
+        assert_eq!(pending.select(arms, 4097, 0.05), 0);
         assert_eq!(arms[1].visits.load(Ordering::Relaxed), 3);
     }
 
@@ -1093,8 +1084,8 @@ mod tests {
             pending.reserve(0);
         }
         // Q for the first move drops from 14/22 to 14/24, crossing 0.6.
-        assert_eq!(pending.select(arms, 50, 0.2, 64.0), 0);
-        assert_eq!(pending.select(arms, 50, 0.4, 64.0), 1);
+        assert_eq!(pending.select(arms, 50, 0.2), 0);
+        assert_eq!(pending.select(arms, 50, 0.4), 1);
         assert_eq!(arms[0].visits.load(Ordering::Relaxed), 20);
     }
 
@@ -1107,9 +1098,9 @@ mod tests {
             arms[1].add_result(0.7);
         }
         pending.reserve(0);
-        assert_eq!(pending.select(arms, 11, 0.0, 64.0), 0);
-        assert_eq!(pending.select(arms, 11, 0.01, 64.0), 0);
-        assert_eq!(pending.select(arms, 11, 1.0, 64.0), 1);
+        assert_eq!(pending.select(arms, 11, 0.0), 0);
+        assert_eq!(pending.select(arms, 11, 0.01), 0);
+        assert_eq!(pending.select(arms, 11, 1.0), 1);
     }
 
     #[test]

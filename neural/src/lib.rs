@@ -54,7 +54,7 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
     opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
     diagnostics=false, root_our_widening=None,
     root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None,
-    root_opp_exploration=0.0, ucb_cap=64, min_visits=0, visit_divisor=32, crit_delay=None,
+    root_opp_exploration=0.0, min_visits=0, visit_divisor=32, crit_delay=None,
     root_opp_mix=None
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -81,7 +81,6 @@ fn search<'py>(
     min_actions: usize,
     root_min_actions: Option<usize>,
     root_opp_exploration: f64,
-    ucb_cap: u32,
     min_visits: u32,
     visit_divisor: u32,
     crit_delay: Option<u32>,
@@ -178,11 +177,6 @@ fn search<'py>(
         min_visits,
         visit_divisor,
         crit_delay,
-        ucb_cap: if ucb_cap == 0 {
-            f32::INFINITY
-        } else {
-            ucb_cap as f32
-        },
         root_opp_exploration,
         root_opp_mix,
         root,

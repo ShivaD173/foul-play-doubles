@@ -90,7 +90,6 @@ class NeuralSearchOptions:
     min_actions: int = 1
     root_min_actions: Optional[int] = None
     root_opp_exploration: float = 0.0
-    ucb_cap: int = 64
     min_visits: int = 0
     visit_divisor: int = 32
     crit_delay: Optional[int] = None
@@ -249,12 +248,6 @@ def add_neural_options(parser, *, live):
         choices=range(1, 65),
         metavar="N",
         help="Root command pairs per side, 1 to 64 (defaults to --neural-max-actions)",
-    )
-    parser.add_argument(
-        "--neural-ucb-cap",
-        type=unsigned_count,
-        default=NeuralSearchOptions.ucb_cap,
-        help="Cap UCB smoothing visits for both sides at all depths (default %(default)s, 0 for uncapped)",
     )
     parser.add_argument(
         "--neural-min-visits",

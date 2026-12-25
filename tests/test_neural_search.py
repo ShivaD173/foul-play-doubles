@@ -142,7 +142,6 @@ def test_neural_options_for_live_and_offline_search():
             )
         )
         assert (floors.min_actions, floors.root_min_actions) == (3, 1)
-        assert floors.ucb_cap == 64
         assert (floors.min_visits, floors.visit_divisor, floors.crit_delay) == (
             0,
             32,
@@ -164,9 +163,6 @@ def test_neural_options_for_live_and_offline_search():
                 settings.visit_divisor,
                 settings.crit_delay,
             ) == (16, 24, delay)
-        for cap in (0, 32):
-            args = parser.parse_args([*root, "--neural-ucb-cap", str(cap)])
-            assert NeuralSearchOptions.from_args(args).ucb_cap == cap
         for option, bad in [
             ("min-visits", "-1"),
             ("min-visits", "1.5"),
@@ -174,9 +170,6 @@ def test_neural_options_for_live_and_offline_search():
             ("visit-divisor", str(2**32)),
             ("crit-delay", "-1"),
             ("crit-delay", "1.5"),
-            ("ucb-cap", "-1"),
-            ("ucb-cap", "0.5"),
-            ("ucb-cap", str(2**32)),
             ("our-widening", "nan"),
             ("opp-widening", "1.1"),
             ("our-widening", "-0.1"),
@@ -371,11 +364,8 @@ def test_configurable_widening_and_virtual_loss(native):
         return counts, (result["worlds"], result["depth_counts"])
 
     counts, default = run()
-    assert default == run(ucb_cap=64)[1]
     assert default == run(min_visits=0, crit_delay=None)[1]
     assert default == run(crit_delay=512)[1]
-    assert run(ucb_cap=0) == run(ucb_cap=512)
-    assert run(ucb_cap=1) != run(ucb_cap=0)
     assert default == run(root_opp_exploration=0)[1]
     assert default == run(root_opp_mix=(0, 0, 0.1))[1]
     mix = (0.15, 0.05, 0.10)
@@ -531,7 +521,6 @@ def test_adaptive_floor_counts_pending_selections_on_both_sides(native):
             milliseconds=0,
             batch_size=512,
             virtual_loss=0,
-            ucb_cap=0,
             root_min_actions=4,
             root_max_actions=4,
             min_visits=16,
@@ -1181,7 +1170,6 @@ def test_cached_leaf_rescores_legal_pairs_on_revisit(native, device, precision):
         assert report["root_our_widening"] == 0
         assert report["root_opp_widening"] == 0.4
         assert report["root_opp_exploration"] == 0.10
-        assert report["ucb_cap"] == 64
         assert report["min_visits"] == 16
         assert report["visit_divisor"] == 32
         assert report["crit_delay"] == 8
