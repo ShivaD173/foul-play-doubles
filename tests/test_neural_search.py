@@ -116,6 +116,20 @@ def test_neural_options_for_live_and_offline_search():
             NeuralSearchOptions.from_args(parser.parse_args(root)).root_opp_exploration
             == 0.0
         )
+        mix = [*root, "--neural-root-opp-mix"]
+        assert NeuralSearchOptions.from_args(parser.parse_args(mix)).root_opp_mix == (
+            0.15,
+            0.05,
+            0.10,
+        )
+        custom_mix = parser.parse_args([*mix, "0.25,0.05,0.08"])
+        assert NeuralSearchOptions.from_args(custom_mix).root_opp_mix == (
+            0.25,
+            0.05,
+            0.08,
+        )
+        with pytest.raises(SystemExit):
+            parser.parse_args([*mix, "--neural-root-opp-exploration", "0.1"])
         assert (
             NeuralSearchOptions.from_args(
                 parser.parse_args([*root, "--neural-root-opp-exploration", "0.1"])
@@ -177,6 +191,12 @@ def test_neural_options_for_live_and_offline_search():
             ("root-opp-exploration", "-0.1"),
             ("root-opp-exploration", "1.1"),
             ("root-opp-exploration", "nan"),
+            ("root-opp-mix", "0.1,0.2"),
+            ("root-opp-mix", "0.1,-0.1,0.2"),
+            ("root-opp-mix", "0.8,0.3,0.2"),
+            ("root-opp-mix", "nan,0,0.1"),
+            ("root-opp-mix", "0.2,0,0"),
+            ("root-opp-mix", "0.2,0,inf"),
             ("root-max-actions", "0"),
             ("root-max-actions", "65"),
             ("virtual-loss", "-0.01"),
@@ -357,6 +377,13 @@ def test_configurable_widening_and_virtual_loss(native):
     assert run(ucb_cap=0) == run(ucb_cap=512)
     assert run(ucb_cap=1) != run(ucb_cap=0)
     assert default == run(root_opp_exploration=0)[1]
+    assert default == run(root_opp_mix=(0, 0, 0.1))[1]
+    mix = (0.15, 0.05, 0.10)
+    mixed = run(root_opp_mix=mix)[1]
+    assert mixed != default
+    assert mixed == run(root_opp_mix=mix)[1]
+    # With no choice at the root, the mix must leave deeper walks and RNG alone.
+    assert run(root_max_actions=1, root_opp_mix=mix) == run(root_max_actions=1)
     assert run(root_max_actions=1, root_opp_exploration=1) == run(root_max_actions=1)
     assert 1 < counts[0] <= 7 and 1 < counts[1] <= 5
     assert (
@@ -410,6 +437,12 @@ def test_configurable_widening_and_virtual_loss(native):
         dict(root_opp_exploration=-0.1),
         dict(root_opp_exploration=1.01),
         dict(root_opp_exploration=float("nan")),
+        dict(root_opp_mix=mix, root_opp_exploration=0.1),
+        dict(root_opp_mix=(-0.1, 0.2, 0.1)),
+        dict(root_opp_mix=(0.2, 0.9, 0.1)),
+        dict(root_opp_mix=(0.2, float("nan"), 0.1)),
+        dict(root_opp_mix=(0.2, 0, float("inf"))),
+        dict(root_opp_mix=(0.2, 0, 0)),
         dict(root_max_actions=0),
         dict(root_max_actions=65),
         dict(virtual_loss=-0.01),
@@ -453,6 +486,34 @@ def test_root_opponent_quota_counts_inflight_visits_per_sample(
     assert result["sample_visits"] == [300, 100]
     assert sum(a[2] > 0 for a in ours) == 1
     assert sorted(a[2] for a in theirs if a[2]) == expected
+
+
+def test_root_opponent_mix_respects_widening_and_pending_floor(native):
+    import numpy as np
+
+    def predict(*args):
+        return np.zeros(len(args[-1]) + len(args[-2]) // 5, dtype=np.float32)
+
+    # In one batch without virtual loss our UCB ties always favor rank 1.
+    # Uniform opponent sampling must still fill the floor on every eligible arm.
+    result = native.search(
+        [OPENING],
+        predict,
+        iterations=512,
+        milliseconds=0,
+        batch_size=512,
+        virtual_loss=0,
+        root_min_actions=4,
+        root_max_actions=4,
+        min_visits=128,
+        visit_divisor=1,
+        root_opp_mix=(0, 1, 0.10),
+    )
+    _, ours, theirs = result["worlds"][0]
+    # The target reaches 127 on walk 509, leaving four final selections.
+    assert sorted(n for _, _, n in ours if n) == [127, 127, 127, 131]
+    assert sum(n > 0 for _, _, n in theirs) == 4
+    assert min(n for _, _, n in theirs if n) >= 127
 
 
 def test_adaptive_floor_counts_pending_selections_on_both_sides(native):
@@ -918,7 +979,15 @@ def test_shared_pool_uses_foul_play_selection_and_legal_moves(
     monkeypatch.setattr(FoulPlayConfig, "neural_device", device)
     monkeypatch.setattr(FoulPlayConfig, "neural_threads", 2)
     monkeypatch.setattr(FoulPlayConfig, "neural_batch_size", 8)
-    settings = NeuralSearchOptions(0.35, 0.30, 8, 2, 256, root_opp_exploration=0.10)
+    settings = NeuralSearchOptions(
+        0.35,
+        0.30,
+        8,
+        2,
+        256,
+        root_opp_exploration=0.10 if device == "cpu" else 0.0,
+        root_opp_mix=(0.15, 0.05, 0.10) if device == "auto" else None,
+    )
     monkeypatch.setattr(FoulPlayConfig, "neural_search_options", settings)
     monkeypatch.setattr(FoulPlayConfig, "parallelism", 2, raising=False)
     monkeypatch.setattr(FoulPlayConfig, "search_time_ms", 250, raising=False)

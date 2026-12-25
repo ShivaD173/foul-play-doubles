@@ -31,6 +31,55 @@ pub struct SearchPolicy {
     pub visit_divisor: u32,
     pub crit_delay: Option<u32>,
     pub root_opp_exploration: f64,
+    pub root_opp_mix: Option<OpponentMix>,
+}
+
+#[derive(Clone, Copy)]
+pub struct OpponentMix {
+    pub softmax: f64,
+    pub uniform: f64,
+    pub temperature: f64,
+}
+
+impl OpponentMix {
+    // None delegates to ordinary UCB, with its usual virtual loss and smoothing.
+    fn sample(&self, arms: &[MoveNode], rng: &mut StdRng) -> Option<usize> {
+        let draw = rng.random::<f64>();
+        if draw < self.uniform {
+            return Some(rng.random_range(0..arms.len()));
+        }
+        if draw >= self.uniform + self.softmax {
+            return None;
+        }
+
+        // Only completed visits contribute to Q. Subtract the maximum so even
+        // very low temperatures give finite weights with at least one 1.
+        let mut scratch = [0.0; MAX_WIDEN];
+        let weights = &mut scratch[..arms.len()];
+        let mut best = f64::NEG_INFINITY;
+        for (q, arm) in weights.iter_mut().zip(arms) {
+            let n = arm.visits.load(Ordering::Relaxed);
+            *q = if n == 0 {
+                f64::from(FPU_DEFAULT_Q)
+            } else {
+                f64::from(arm.total_score_f32()) / f64::from(n)
+            };
+            best = best.max(*q);
+        }
+        let mut sum = 0.0;
+        for weight in weights.iter_mut() {
+            *weight = ((*weight - best) / self.temperature).exp();
+            sum += *weight;
+        }
+        let mut target = rng.random::<f64>() * sum;
+        for (i, weight) in weights.iter().enumerate() {
+            target -= weight;
+            if target < 0.0 {
+                return Some(i);
+            }
+        }
+        Some(arms.len() - 1)
+    }
 }
 
 impl Widening {
@@ -764,13 +813,13 @@ impl<'a> Walk<'a> {
                               visits: u32,
                               exponent: f64,
                               counts: &PendingArms,
-                              exploration: f64| {
+                              root_opponent: bool| {
                 let k = widening.width(visits, arms.len(), exponent);
                 if k <= 1 {
                     return 0;
                 }
-                if exploration > 0.0 {
-                    let quota = (exploration * f64::from(visits + 1)) as u32;
+                if root_opponent && policy.root_opp_exploration > 0.0 {
+                    let quota = (policy.root_opp_exploration * f64::from(visits + 1)) as u32;
                     if let Some(i) = counts.underexplored(&arms[..k], quota) {
                         return i;
                     }
@@ -779,6 +828,13 @@ impl<'a> Walk<'a> {
                     let floor = (visits / k as u32 / policy.visit_divisor).min(policy.min_visits);
                     if floor > 0 {
                         if let Some(i) = counts.below_floor(&arms[..k], floor, rng) {
+                            return i;
+                        }
+                    }
+                }
+                if root_opponent {
+                    if let Some(mix) = policy.root_opp_mix {
+                        if let Some(i) = mix.sample(&arms[..k], rng) {
                             return i;
                         }
                     }
@@ -792,17 +848,13 @@ impl<'a> Walk<'a> {
                     policy.ucb_cap,
                 )
             };
-            let i = select(ours, our_n, widening.our_widening, our_counts, 0.0);
+            let i = select(ours, our_n, widening.our_widening, our_counts, false);
             let j = select(
                 &opts.s2,
                 private_n,
                 widening.opp_widening,
                 &binding.theirs,
-                if node.root {
-                    policy.root_opp_exploration
-                } else {
-                    0.0
-                },
+                node.root,
             );
             let Some((child, new_branch)) =
                 self.world
@@ -897,6 +949,7 @@ mod tests {
                 visit_divisor: 32,
                 crit_delay: None,
                 root_opp_exploration: 0.0,
+                root_opp_mix: None,
             },
         )
         .unwrap()
@@ -953,6 +1006,37 @@ mod tests {
         };
         assert_eq!(wide_root.width(1024, 64, 0.50), 32);
         assert_eq!(wide_root.width(1025, 64, 0.50), 33);
+    }
+
+    #[test]
+    fn opponent_mix_samples_completed_values_and_leaves_ucb_the_remainder() {
+        let world = fixture();
+        let arms = &world.root.options.get().unwrap().s2[..2];
+        // The second arm is unvisited, with a neutral prior of 0.5.
+        arms[0].add_result(0.6);
+        let mix = OpponentMix {
+            softmax: 0.15,
+            uniform: 0.05,
+            temperature: 0.10,
+        };
+        let mut rng = StdRng::seed_from_u64(17);
+        let mut counts = [0; 3];
+        for _ in 0..100_000 {
+            counts[mix.sample(arms, &mut rng).unwrap_or(2)] += 1;
+        }
+        // Softmax picks arm 0 with sigmoid(1), uniform splits evenly.
+        let first = 0.025 + 0.15 / (1.0 + (-1.0_f64).exp());
+        for (count, expected) in counts.iter().zip([first, 0.20 - first, 0.80]) {
+            assert!((f64::from(*count) / 100_000.0 - expected).abs() < 0.005);
+        }
+        let cold = OpponentMix {
+            softmax: 1.0,
+            uniform: 0.0,
+            temperature: 1e-15,
+        };
+        assert_eq!(cold.sample(arms, &mut rng), Some(0));
+        arms[0].add_result(0.0);
+        assert_eq!(cold.sample(arms, &mut rng), Some(1));
     }
 
     #[test]

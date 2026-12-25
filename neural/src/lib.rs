@@ -8,7 +8,7 @@ use numpy::{IntoPyArray, PyReadonlyArray1};
 use observe::Batch;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
-use shared::{Request, SearchPolicy, Walk, Widening, World};
+use shared::{OpponentMix, Request, SearchPolicy, Walk, Widening, World};
 use std::time::{Duration, Instant};
 
 // poke_engine's Python extension already embeds mimalloc. On macOS both
@@ -54,7 +54,8 @@ fn infer(py: Python<'_>, evaluate: &Bound<'_, PyAny>, b: Batch) -> PyResult<Vec<
     opp_widening=0.25, max_actions=16, virtual_loss=1.0, cancelled=None,
     diagnostics=false, root_our_widening=None,
     root_opp_widening=None, root_max_actions=None, min_actions=1, root_min_actions=None,
-    root_opp_exploration=0.0, ucb_cap=64, min_visits=0, visit_divisor=32, crit_delay=None
+    root_opp_exploration=0.0, ucb_cap=64, min_visits=0, visit_divisor=32, crit_delay=None,
+    root_opp_mix=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
@@ -84,6 +85,7 @@ fn search<'py>(
     min_visits: u32,
     visit_divisor: u32,
     crit_delay: Option<u32>,
+    root_opp_mix: Option<(f64, f64, f64)>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = Instant::now();
     let limit = if iterations == 0 {
@@ -145,6 +147,30 @@ fn search<'py>(
             "root_opp_exploration must be between 0 and 1",
         ));
     }
+    let root_opp_mix = if let Some((softmax, uniform, temperature)) = root_opp_mix {
+        if root_opp_exploration > 0.0 {
+            return Err(PyValueError::new_err(
+                "root_opp_mix cannot be combined with a root_opp_exploration quota",
+            ));
+        }
+        if !(softmax >= 0.0 && uniform >= 0.0 && softmax + uniform <= 1.0) {
+            return Err(PyValueError::new_err(
+                "root_opp_mix shares must be nonnegative and sum to at most 1",
+            ));
+        }
+        if !temperature.is_finite() || temperature <= 0.0 {
+            return Err(PyValueError::new_err(
+                "root_opp_mix temperature must be finite and positive",
+            ));
+        }
+        (softmax + uniform > 0.0).then_some(OpponentMix {
+            softmax,
+            uniform,
+            temperature,
+        })
+    } else {
+        None
+    };
     if visit_divisor == 0 {
         return Err(PyValueError::new_err("visit_divisor must be positive"));
     }
@@ -158,6 +184,7 @@ fn search<'py>(
             ucb_cap as f32
         },
         root_opp_exploration,
+        root_opp_mix,
         root,
         descendants,
         virtual_loss: virtual_loss as f32,

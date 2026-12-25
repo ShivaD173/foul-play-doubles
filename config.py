@@ -1,5 +1,6 @@
 import argparse
 import logging
+import math
 import os
 import sys
 from dataclasses import dataclass, fields
@@ -93,6 +94,7 @@ class NeuralSearchOptions:
     min_visits: int = 0
     visit_divisor: int = 32
     crit_delay: Optional[int] = None
+    root_opp_mix: Optional[tuple[float, float, float]] = None
 
     @classmethod
     def from_args(cls, args):
@@ -105,6 +107,21 @@ def add_neural_options(parser, *, live):
         if not 0 <= value <= 1:
             raise argparse.ArgumentTypeError("expected a number between 0 and 1")
         return value
+
+    def opponent_mix(value):
+        try:
+            softmax, uniform, temperature = map(float, value.split(","))
+        except ValueError:
+            raise argparse.ArgumentTypeError(
+                "expected SOFTMAX,UNIFORM,TEMPERATURE (e.g. 0.15,0.05,0.10)"
+            ) from None
+        if not (softmax >= 0 and uniform >= 0 and softmax + uniform <= 1):
+            raise argparse.ArgumentTypeError(
+                "softmax and uniform shares must be nonnegative and sum to at most 1"
+            )
+        if not (math.isfinite(temperature) and temperature > 0):
+            raise argparse.ArgumentTypeError("expected a finite positive temperature")
+        return softmax, uniform, temperature
 
     def virtual_loss(value):
         value = float(value)
@@ -211,11 +228,20 @@ def add_neural_options(parser, *, live):
         type=unit_interval,
         help="Opponent root exponent, 0 to 1 (defaults to --neural-opp-widening)",
     )
-    parser.add_argument(
+    opponent = parser.add_mutually_exclusive_group()
+    opponent.add_argument(
         "--neural-root-opp-exploration",
         type=unit_interval,
         default=NeuralSearchOptions.root_opp_exploration,
         help="Fraction of root visits reserved evenly for eligible opponent replies, 0 to 1 (default %(default)s)",
+    )
+    opponent.add_argument(
+        "--neural-root-opp-mix",
+        nargs="?",
+        const=(0.15, 0.05, 0.10),
+        type=opponent_mix,
+        metavar="SOFTMAX,UNIFORM,TEMPERATURE",
+        help="Sample root replies after minimum visits (flag alone uses 0.15,0.05,0.10, remaining 80%% UCB)",
     )
     parser.add_argument(
         "--neural-root-max-actions",

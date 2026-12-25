@@ -276,6 +276,7 @@ These flags apply to both `python -m fp.search.neural` and live `python run.py` 
 | `--neural-root-our-widening` | Inherit our exponent | Our exponent at the current decision only (0–1) |
 | `--neural-root-opp-widening` | Inherit opponent exponent | Exponent for each opponent configuration at the current decision only (0–1) |
 | `--neural-root-opp-exploration` | 0 (off) | Fraction of root visits shared evenly across eligible opponent replies in each sampled team (0–1) |
+| `--neural-root-opp-mix` | Off | Sample eligible root replies using 80% UCB, 15% softmax and 5% uniform exploration |
 | `--neural-root-min-actions` | Inherit action minimum | Minimum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-root-max-actions` | Inherit action cap | Maximum ranked command pairs per side at the current decision only (1–64) |
 | `--neural-ucb-cap` | 64 | Maximum smoothing visits in the UCB exploration bonus for both sides at all depths (0 for uncapped) |
@@ -317,7 +318,32 @@ exploration bonus. With four eligible actions the cap starts to matter after
 256 visits. This lets the search reconsider rarely tried moves as the node
 gets more visits. The cap leaves actual visits, average rewards and the
 number of eligible actions unchanged. Use `--neural-ucb-cap 0` to restore
-uncapped smoothing. The opponent exploration quota below is independent.
+uncapped smoothing.
+
+### Opponent replies at the root
+
+Use `--neural-root-opp-mix` in place of `--neural-root-opp-exploration 0.10`
+to sample opponent replies. These flags are mutually exclusive. Omit both
+to use ordinary UCB after minimum visits.
+
+With the mix enabled, each sampled team uses its own search statistics.
+Progressive widening determines the eligible replies and any minimum visit
+targets take priority. For each remaining selection with multiple replies,
+the search chooses a method at random.
+
+- 80% UCB, using the configured virtual loss and smoothing cap.
+- 15% softmax, with weights proportional to `exp(Q / 0.10)`. Q is the
+  opponent's average score over completed visits, or 0.5 for an unvisited
+  reply. Pending visits do not affect these weights.
+- 5% uniform among eligible replies.
+
+These percentages describe how often the search uses each method. All three
+can choose the same move. The mix requires no extra neural inference and
+leaves our selection rule and all deeper decisions unchanged.
+
+To tune the mix, supply `--neural-root-opp-mix 0.15,0.05,0.10` with the
+softmax share, uniform share and positive temperature in that order. UCB
+gets the remaining share. For example, `0.25,0.05,0.10` gives UCB 70%.
 
 With `--neural-root-opp-exploration 0.10`, a team with 10,000 root visits and
 four eligible replies targets at least 250 visits per reply. Normal UCB visits
@@ -334,15 +360,16 @@ The experimental settings below apply to neural turn search in both coach
 and play modes. Use the same options for offline search and battle benchmarks.
 
 ```sh
---neural-ucb-cap 0 --neural-root-opp-exploration 0.10 \
+--neural-ucb-cap 0 --neural-root-opp-mix \
 --neural-min-visits 16 --neural-visit-divisor 32 --neural-crit-delay 8
 ```
 
 Each side independently targets `min(16, floor(N / (32 * k)))` visits per
 eligible action at every decision. For example, four eligible actions at
-512 visits target four visits each. The root opponent quota runs first.
-The search then selects the least visited eligible action below its target,
-breaking ties randomly, and resumes UCB when all targets are met. In-flight
+512 visits target four visits each. If enabled, the root opponent quota runs
+first. The search then selects the least visited eligible action below its
+target, breaking ties randomly. Once all targets are met it resumes UCB
+or the configured root opponent mix. In-flight
 walks count once toward both targets. The search budget can expire before
 an action catches up. UCB can continue selecting an action beyond 16 visits.
 
